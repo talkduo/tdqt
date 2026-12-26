@@ -2,17 +2,21 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 
 import {
   api,
+  type AlertDirection,
+  type AlertRule,
   type Kline,
   type Quote,
   type QuotesStreamPayload,
   type WatchItem,
 } from "./api";
 import { CandleChart } from "./CandleChart";
+import { SettingsPage } from "./SettingsPage";
 
 type Period = "day" | "week" | "month";
 type RangeKey = "1M" | "3M" | "6M" | "1Y" | "custom";
 type Theme = "light" | "dark";
 type StreamState = "connecting" | "live" | "reconnecting";
+type View = "market" | "settings";
 
 const periodOptions: Array<{ value: Period; label: string }> = [
   { value: "day", label: "日K" },
@@ -125,6 +129,7 @@ function getInitialTheme(): Theme {
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [view, setView] = useState<View>("market");
   const [items, setItems] = useState<WatchItem[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -149,6 +154,13 @@ export default function App() {
   const [klines, setKlines] = useState<Kline[]>([]);
   const [klinesLoading, setKlinesLoading] = useState(false);
   const [klinesError, setKlinesError] = useState<string | null>(null);
+
+  const [alerts, setAlerts] = useState<AlertRule[]>([]);
+  const [mailConfigured, setMailConfigured] = useState(false);
+  const [alertDirection, setAlertDirection] = useState<AlertDirection>("above");
+  const [alertThreshold, setAlertThreshold] = useState("");
+  const [alertError, setAlertError] = useState<string | null>(null);
+  const [alertSaving, setAlertSaving] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -186,9 +198,29 @@ export default function App() {
     }
   }, []);
 
+  const loadAlertState = useCallback(async () => {
+    try {
+      const [alertResult, mailResult] = await Promise.all([
+        api.listAlerts(),
+        api.getMailSettings(),
+      ]);
+      setAlerts(alertResult.items);
+      setMailConfigured(mailResult.configured);
+    } catch {
+      // 提醒状态加载失败不影响行情展示
+    }
+  }, []);
+
   useEffect(() => {
     void loadWatchlist();
-  }, [loadWatchlist]);
+    void loadAlertState();
+  }, [loadWatchlist, loadAlertState]);
+
+  useEffect(() => {
+    if (view === "market") {
+      void loadAlertState();
+    }
+  }, [view, loadAlertState]);
 
   const selectedCodeRef = useRef(selectedCode);
   selectedCodeRef.current = selectedCode;
@@ -467,6 +499,7 @@ export default function App() {
       setSelectedCode((previous) =>
         previous === item.code ? remaining[0]?.code ?? "" : previous
       );
+      void loadAlertState();
     } catch (error) {
       setListError(error instanceof Error ? error.message : "移出自选失败");
     } finally {
@@ -489,6 +522,73 @@ export default function App() {
     setCustomApplied({ from: customFrom, to: customTo });
   }
 
+  async function handleAddAlert(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (alertSaving || !selectedCode) {
+      return;
+    }
+
+    const threshold = Number(alertThreshold);
+
+    if (!alertThreshold.trim() || !Number.isFinite(threshold) || threshold <= 0) {
+      setAlertError("请输入大于 0 的提醒价格");
+      return;
+    }
+
+    setAlertSaving(true);
+    setAlertError(null);
+
+    try {
+      const result = await api.addAlert({
+        code: selectedCode,
+        direction: alertDirection,
+        threshold,
+      });
+      setAlerts((previous) => [
+        result.item,
+        ...previous.filter((item) => item.id !== result.item.id),
+      ]);
+      setAlertThreshold("");
+    } catch (error) {
+      setAlertError(error instanceof Error ? error.message : "添加提醒失败");
+    } finally {
+      setAlertSaving(false);
+    }
+  }
+
+  async function handleToggleAlert(rule: AlertRule) {
+    setAlertError(null);
+
+    try {
+      const result = await api.updateAlert(rule.id, { enabled: !rule.enabled });
+      setAlerts((previous) =>
+        previous.map((item) => (item.id === rule.id ? result.item : item))
+      );
+    } catch (error) {
+      setAlertError(error instanceof Error ? error.message : "更新提醒规则失败");
+    }
+  }
+
+  async function handleRemoveAlert(rule: AlertRule) {
+    const confirmed = window.confirm(
+      `确认删除 ${rule.name}（${rule.code}）的提醒规则？`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setAlertError(null);
+
+    try {
+      await api.removeAlert(rule.id);
+      setAlerts((previous) => previous.filter((item) => item.id !== rule.id));
+    } catch (error) {
+      setAlertError(error instanceof Error ? error.message : "删除提醒规则失败");
+    }
+  }
+
   const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "";
@@ -496,13 +596,36 @@ export default function App() {
     rangeKey === "custom" ? customApplied : quickRange(rangeKey);
   const includeToday = currentRange.to >= toDateInput(new Date());
   const viewKey = `${selectedCode}|${period}|${currentRange.from}|${currentRange.to}`;
+  const selectedAlerts = alerts.filter((rule) => rule.code === selectedCode);
+  const alertCodes = new Set(
+    alerts.filter((rule) => rule.enabled).map((rule) => rule.code)
+  );
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-name">TDQT</span>
-          <span className="brand-sub">TalkDuo Quantitative Trading</span>
+        <div className="topbar-left">
+          <div className="brand">
+            <span className="brand-name">TDQT</span>
+            <span className="brand-sub">TalkDuo Quantitative Trading</span>
+          </div>
+
+          <nav className="main-nav">
+            <button
+              type="button"
+              className={view === "market" ? "active" : undefined}
+              onClick={() => setView("market")}
+            >
+              行情
+            </button>
+            <button
+              type="button"
+              className={view === "settings" ? "active" : undefined}
+              onClick={() => setView("settings")}
+            >
+              设置
+            </button>
+          </nav>
         </div>
 
         <div className="topbar-actions">
@@ -525,6 +648,9 @@ export default function App() {
         </div>
       </header>
 
+      {view === "settings" ? (
+        <SettingsPage />
+      ) : (
       <main className="layout">
         <aside className="watchlist-panel">
           <div className="panel-head">
@@ -588,7 +714,12 @@ export default function App() {
                   >
                     <div className="watch-main">
                       <div className="watch-name">{item.name || item.code}</div>
-                      <div className="watch-code">{item.code}</div>
+                      <div className="watch-code">
+                        {item.code}
+                        {alertCodes.has(item.code) && (
+                          <span className="rule-tag">提醒</span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="watch-quote">
@@ -742,6 +873,91 @@ export default function App() {
             </div>
           </div>
 
+          {selectedItem && (
+            <div className="alert-bar">
+              <form className="alert-form" onSubmit={handleAddAlert}>
+                <span className="alert-label">价格提醒</span>
+                <select
+                  value={alertDirection}
+                  onChange={(event) =>
+                    setAlertDirection(event.target.value as AlertDirection)
+                  }
+                  aria-label="提醒方向"
+                >
+                  <option value="above">涨到（高于等于）</option>
+                  <option value="below">跌到（低于等于）</option>
+                </select>
+                <input
+                  className="alert-input"
+                  value={alertThreshold}
+                  onChange={(event) => {
+                    setAlertThreshold(event.target.value);
+                    if (alertError) {
+                      setAlertError(null);
+                    }
+                  }}
+                  placeholder="提醒价格"
+                  inputMode="decimal"
+                  aria-label="提醒价格"
+                />
+                <button
+                  type="submit"
+                  className="btn small primary"
+                  disabled={alertSaving}
+                >
+                  {alertSaving ? "添加中" : "添加提醒"}
+                </button>
+                {!mailConfigured && (
+                  <button
+                    type="button"
+                    className="text-btn warn"
+                    onClick={() => setView("settings")}
+                  >
+                    邮箱未配置，点击去设置
+                  </button>
+                )}
+                {alertError && <span className="alert-error">{alertError}</span>}
+              </form>
+
+              {selectedAlerts.length > 0 && (
+                <div className="alert-rules">
+                  {selectedAlerts.map((rule) => (
+                    <span
+                      key={rule.id}
+                      className={`alert-rule${rule.enabled ? "" : " off"}`}
+                    >
+                      <span>
+                        {rule.direction === "above" ? "高于等于" : "低于等于"}{" "}
+                        {formatPrice(rule.threshold)}
+                      </span>
+                      <span className="rule-state">
+                        {rule.enabled
+                          ? "启用中"
+                          : rule.lastTriggeredAt
+                            ? "已触发"
+                            : "已停用"}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-btn"
+                        onClick={() => void handleToggleAlert(rule)}
+                      >
+                        {rule.enabled ? "停用" : "启用"}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-btn danger"
+                        onClick={() => void handleRemoveAlert(rule)}
+                      >
+                        删除
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="chart-body">
             {selectedItem ? (
               <CandleChart
@@ -763,6 +979,7 @@ export default function App() {
           </div>
         </section>
       </main>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 
-import { pool } from "../db";
+import { query } from "../db";
 import { realtimeHub } from "../realtime";
 import {
   fetchQuote,
@@ -10,7 +10,7 @@ import {
 } from "../stocks";
 
 type WatchRow = {
-  id: string;
+  id: number;
   code: string;
   name: string;
   market: string;
@@ -23,7 +23,7 @@ type AddBody = {
 
 export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/watchlist", async () => {
-    const { rows } = await pool.query<WatchRow>(
+    const { rows } = await query<WatchRow>(
       "SELECT id, code, name, market, created_at FROM watchlist_items ORDER BY id ASC"
     );
 
@@ -36,7 +36,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
 
         if (result?.quote && result.quote.name !== row.name) {
           name = result.quote.name;
-          await pool.query("UPDATE watchlist_items SET name = $1 WHERE id = $2", [
+          await query("UPDATE watchlist_items SET name = $1 WHERE id = $2", [
             name,
             row.id,
           ]);
@@ -62,7 +62,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
       typeof request.body?.code === "string" ? request.body.code : ""
     );
 
-    const existing = await pool.query<{ id: string }>(
+    const existing = await query<{ id: number }>(
       "SELECT id FROM watchlist_items WHERE code = $1",
       [code]
     );
@@ -73,7 +73,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
 
     const quote = await fetchQuote(code);
 
-    const { rows } = await pool.query<WatchRow>(
+    const { rows } = await query<WatchRow>(
       `INSERT INTO watchlist_items (code, name, market)
        VALUES ($1, $2, $3)
        RETURNING id, code, name, market, created_at`,
@@ -107,7 +107,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
         throw new StockInputError("无效的自选记录编号");
       }
 
-      const result = await pool.query(
+      const result = await query(
         "DELETE FROM watchlist_items WHERE id = $1",
         [id]
       );

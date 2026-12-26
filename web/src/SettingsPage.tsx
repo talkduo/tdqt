@@ -1,0 +1,506 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+
+import {
+  api,
+  type AlertDirection,
+  type AlertEvent,
+  type AlertRule,
+  type MailSettings,
+} from "./api";
+
+type FormMessage = { type: "ok" | "error"; text: string };
+
+type MailForm = {
+  smtpHost: string;
+  smtpPort: string;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPassword: string;
+  fromName: string;
+  fromEmail: string;
+  recipientsText: string;
+};
+
+const emptyForm: MailForm = {
+  smtpHost: "",
+  smtpPort: "465",
+  smtpSecure: true,
+  smtpUser: "",
+  smtpPassword: "",
+  fromName: "TDQT",
+  fromEmail: "",
+  recipientsText: "",
+};
+
+function formatPrice(value: number): string {
+  return value.toFixed(value < 10 ? 3 : 2);
+}
+
+function formatTime(iso: string | null): string {
+  if (!iso) {
+    return "--";
+  }
+
+  const date = new Date(iso);
+
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+
+  return date.toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    hour12: false,
+  });
+}
+
+function directionText(direction: AlertDirection): string {
+  return direction === "above" ? "高于等于" : "低于等于";
+}
+
+function fillForm(settings: MailSettings): MailForm {
+  return {
+    smtpHost: settings.smtpHost,
+    smtpPort: String(settings.smtpPort),
+    smtpSecure: settings.smtpSecure,
+    smtpUser: settings.smtpUser,
+    smtpPassword: "",
+    fromName: settings.fromName || "TDQT",
+    fromEmail: settings.fromEmail,
+    recipientsText: settings.recipients.join("\n"),
+  };
+}
+
+export function SettingsPage() {
+  const [mail, setMail] = useState<MailSettings | null>(null);
+  const [form, setForm] = useState<MailForm>(emptyForm);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [message, setMessage] = useState<FormMessage | null>(null);
+
+  const [alerts, setAlerts] = useState<AlertRule[]>([]);
+  const [events, setEvents] = useState<AlertEvent[]>([]);
+  const [ruleMessage, setRuleMessage] = useState<FormMessage | null>(null);
+
+  const loadMail = useCallback(async () => {
+    try {
+      const settings = await api.getMailSettings();
+      setMail(settings);
+      setForm(fillForm(settings));
+    } catch (error) {
+      setMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "加载邮箱配置失败",
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadRuleData = useCallback(async () => {
+    try {
+      const [alertResult, eventResult] = await Promise.all([
+        api.listAlerts(),
+        api.listAlertEvents(),
+      ]);
+      setAlerts(alertResult.items);
+      setEvents(eventResult.items);
+    } catch (error) {
+      setRuleMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "加载提醒数据失败",
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMail();
+    void loadRuleData();
+  }, [loadMail, loadRuleData]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void loadRuleData();
+      }
+    }, 10000);
+
+    return () => window.clearInterval(timer);
+  }, [loadRuleData]);
+
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (saving) {
+      return;
+    }
+
+    setSaving(true);
+    setMessage(null);
+
+    try {
+      const port = Number(form.smtpPort);
+      const recipients = form.recipientsText
+        .split(/[\s,;，；]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+      const saved = await api.saveMailSettings({
+        smtpHost: form.smtpHost,
+        smtpPort: Number.isFinite(port) ? port : 0,
+        smtpSecure: form.smtpSecure,
+        smtpUser: form.smtpUser,
+        smtpPassword: form.smtpPassword || undefined,
+        fromName: form.fromName,
+        fromEmail: form.fromEmail,
+        recipients,
+      });
+
+      setMail(saved);
+      setForm((previous) => ({ ...previous, smtpPassword: "" }));
+      setMessage({ type: "ok", text: saved.message || "邮箱配置已保存" });
+    } catch (error) {
+      setMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "保存失败",
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTest() {
+    if (testing) {
+      return;
+    }
+
+    setTesting(true);
+    setMessage(null);
+
+    try {
+      const result = await api.testMail();
+      setMessage({ type: "ok", text: result.message });
+    } catch (error) {
+      setMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "测试邮件发送失败",
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  async function handleToggleRule(rule: AlertRule) {
+    setRuleMessage(null);
+
+    try {
+      const result = await api.updateAlert(rule.id, { enabled: !rule.enabled });
+      setAlerts((previous) =>
+        previous.map((item) => (item.id === rule.id ? result.item : item))
+      );
+    } catch (error) {
+      setRuleMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "更新提醒规则失败",
+      });
+    }
+  }
+
+  async function handleRemoveRule(rule: AlertRule) {
+    const confirmed = window.confirm(
+      `确认删除 ${rule.name}（${rule.code}）的提醒规则？`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setRuleMessage(null);
+
+    try {
+      await api.removeAlert(rule.id);
+      setAlerts((previous) => previous.filter((item) => item.id !== rule.id));
+    } catch (error) {
+      setRuleMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "删除提醒规则失败",
+      });
+    }
+  }
+
+  if (loading) {
+    return <div className="settings-page settings-loading">正在加载设置...</div>;
+  }
+
+  return (
+    <div className="settings-page">
+      <section className="settings-section">
+        <div className="section-head">
+          <h2>邮箱通知设置</h2>
+          <span className="section-hint">
+            价格提醒触发后向接收邮箱发送邮件；配置保存在本地 SQLite 数据库
+          </span>
+        </div>
+
+        <form className="settings-form" onSubmit={handleSave}>
+          <div className="form-grid">
+            <label className="field">
+              <span>SMTP 服务器</span>
+              <input
+                value={form.smtpHost}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    smtpHost: event.target.value,
+                  }))
+                }
+                placeholder="例如 smtp.qq.com"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+
+            <label className="field">
+              <span>端口</span>
+              <input
+                value={form.smtpPort}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    smtpPort: event.target.value,
+                  }))
+                }
+                inputMode="numeric"
+                placeholder="465"
+                autoComplete="off"
+              />
+            </label>
+
+            <label className="field">
+              <span>加密方式</span>
+              <select
+                value={form.smtpSecure ? "ssl" : "plain"}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    smtpSecure: event.target.value === "ssl",
+                  }))
+                }
+              >
+                <option value="ssl">SSL/TLS</option>
+                <option value="plain">STARTTLS 或非加密</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span>SMTP 账号</span>
+              <input
+                value={form.smtpUser}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    smtpUser: event.target.value,
+                  }))
+                }
+                placeholder="通常是完整邮箱地址"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+
+            <label className="field">
+              <span>密码或授权码</span>
+              <input
+                type="password"
+                value={form.smtpPassword}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    smtpPassword: event.target.value,
+                  }))
+                }
+                placeholder={
+                  mail?.hasPassword ? "已保存，留空表示不修改" : "请输入密码或授权码"
+                }
+                autoComplete="new-password"
+              />
+            </label>
+
+            <label className="field">
+              <span>发件人名称</span>
+              <input
+                value={form.fromName}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    fromName: event.target.value,
+                  }))
+                }
+                placeholder="TDQT"
+              />
+            </label>
+
+            <label className="field">
+              <span>发件邮箱</span>
+              <input
+                value={form.fromEmail}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    fromEmail: event.target.value,
+                  }))
+                }
+                placeholder="例如 notice@example.com"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+
+            <label className="field field-wide">
+              <span>接收邮箱（多个邮箱使用换行或逗号分隔）</span>
+              <textarea
+                rows={3}
+                value={form.recipientsText}
+                onChange={(event) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    recipientsText: event.target.value,
+                  }))
+                }
+                placeholder={"one@example.com\ntwo@example.com"}
+                spellCheck={false}
+              />
+            </label>
+          </div>
+
+          <div className="form-actions">
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? "保存中" : "保存配置"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleTest()}
+              disabled={testing}
+            >
+              {testing ? "发送中" : "发送测试邮件"}
+            </button>
+            <span className="form-status">
+              {mail?.configured ? "邮箱已配置" : "邮箱尚未配置完整"}
+            </span>
+            {message && (
+              <span className={`form-message ${message.type}`}>
+                {message.text}
+              </span>
+            )}
+          </div>
+        </form>
+      </section>
+
+      <section className="settings-section">
+        <div className="section-head">
+          <h2>价格提醒规则</h2>
+          <span className="section-hint">
+            在「行情」页选中自选股票后添加规则；触发后默认自动停用
+          </span>
+        </div>
+
+        {alerts.length === 0 ? (
+          <div className="settings-empty">尚未设置提醒规则</div>
+        ) : (
+          <div className="flat-table">
+            <div className="flat-row flat-head-row">
+              <span>股票</span>
+              <span>条件</span>
+              <span>状态</span>
+              <span>最近触发</span>
+              <span>操作</span>
+            </div>
+            {alerts.map((rule) => (
+              <div className="flat-row" key={rule.id}>
+                <span>
+                  {rule.name} {rule.code}
+                </span>
+                <span>
+                  {directionText(rule.direction)} {formatPrice(rule.threshold)}
+                </span>
+                <span className={rule.enabled ? undefined : "muted"}>
+                  {rule.enabled
+                    ? "启用中"
+                    : rule.lastTriggeredAt
+                      ? "已触发"
+                      : "已停用"}
+                </span>
+                <span>{formatTime(rule.lastTriggeredAt)}</span>
+                <span className="row-actions">
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => void handleToggleRule(rule)}
+                  >
+                    {rule.enabled ? "停用" : "启用"}
+                  </button>
+                  <button
+                    type="button"
+                    className="text-btn danger"
+                    onClick={() => void handleRemoveRule(rule)}
+                  >
+                    删除
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {ruleMessage && (
+          <div className={`form-message ${ruleMessage.type}`}>
+            {ruleMessage.text}
+          </div>
+        )}
+      </section>
+
+      <section className="settings-section">
+        <div className="section-head">
+          <h2>触发记录</h2>
+          <span className="section-hint">
+            最近 50 条提醒触发与邮件发送结果
+          </span>
+        </div>
+
+        {events.length === 0 ? (
+          <div className="settings-empty">暂无触发记录</div>
+        ) : (
+          <div className="flat-table events-table">
+            <div className="flat-row flat-head-row">
+              <span>触发时间</span>
+              <span>股票</span>
+              <span>条件</span>
+              <span>触发价</span>
+              <span>邮件状态</span>
+              <span>失败原因</span>
+            </div>
+            {events.map((event) => (
+              <div className="flat-row" key={event.id}>
+                <span>{formatTime(event.triggeredAt)}</span>
+                <span>
+                  {event.name} {event.code}
+                </span>
+                <span>
+                  {directionText(event.direction)} {formatPrice(event.threshold)}
+                </span>
+                <span>{formatPrice(event.price)}</span>
+                <span
+                  className={event.emailStatus === "sent" ? "up" : "down"}
+                >
+                  {event.emailStatus === "sent" ? "已发送" : "发送失败"}
+                </span>
+                <span>{event.emailError || "--"}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

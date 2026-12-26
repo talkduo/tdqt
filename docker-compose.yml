@@ -1,34 +1,14 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-tdqt}
-      POSTGRES_USER: ${POSTGRES_USER:-tdqt}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tdqt}
-    volumes:
-      - tdqt_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${POSTGRES_USER:-tdqt} -d ${POSTGRES_DB:-tdqt}",
-        ]
-      interval: 5s
-      timeout: 3s
-      retries: 12
-    restart: unless-stopped
-
   app:
     build: .
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-tdqt}:${POSTGRES_PASSWORD:-tdqt}@postgres:5432/${POSTGRES_DB:-tdqt}
+      SQLITE_PATH: /app/data/tdqt.db
       PORT: 3000
       LOG_LEVEL: info
     ports:
       - "${APP_PORT:-3010}:3000"
-    depends_on:
-      postgres:
-        condition: service_healthy
+    volumes:
+      - tdqt_data:/app/data
     healthcheck:
       test:
         [
@@ -43,4 +23,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  tdqt_pgdata:
+  tdqt_data:

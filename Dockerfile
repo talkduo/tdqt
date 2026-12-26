@@ -24,7 +24,8 @@ RUN npm ci --omit=dev
 COPY --from=build /app/server/dist server/dist
 COPY --from=build /app/server/migrations server/migrations
 COPY --from=build /app/web/dist web/dist
+RUN mkdir -p /app/data
 
 EXPOSE 3000
 
-CMD ["node", "server/dist/index.js"]
+CMD ["node", "--disable-warning=ExperimentalWarning", "server/dist/index.js"]

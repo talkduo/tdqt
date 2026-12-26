@@ -5,15 +5,17 @@ import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 
 import { config } from "./config";
-import { pool } from "./db";
+import { closeDatabase, openDatabase, query } from "./db";
 import { runMigrations } from "./migrate";
 import { realtimeHub } from "./realtime";
 import { realtimeRoutes } from "./routes/realtime";
+import { alertsRoutes } from "./routes/alerts";
 import { stocksRoutes } from "./routes/stocks";
 import { watchlistRoutes } from "./routes/watchlist";
 import { StockInputError, StockUpstreamError } from "./stocks";
 
 async function main(): Promise<void> {
+  openDatabase();
   await runMigrations();
 
   const app = Fastify({
@@ -41,16 +43,20 @@ async function main(): Promise<void> {
   });
 
   app.get("/api/health", async () => {
-    await pool.query("SELECT 1");
+    await query("SELECT 1");
     return { status: "ok", name: "TDQT" };
   });
 
   await app.register(watchlistRoutes);
   await app.register(stocksRoutes);
   await app.register(realtimeRoutes);
+  await app.register(alertsRoutes);
+
+  realtimeHub.start();
 
   app.addHook("onClose", async () => {
     realtimeHub.stop();
+    closeDatabase();
   });
 
   const webDist = path.resolve(__dirname, "../../web/dist");

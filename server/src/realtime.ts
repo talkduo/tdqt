@@ -1,4 +1,5 @@
-import { pool } from "./db";
+import { evaluateAlerts } from "./alerts";
+import { query } from "./db";
 import { fetchQuotesFast, type Quote } from "./stocks";
 
 export type RealtimeQuoteItem = {
@@ -15,35 +16,35 @@ export type QuotesPayload = {
 
 type Listener = (payload: QuotesPayload) => void;
 
-const pollIntervalMs = 2000;
+const activeIntervalMs = 2000;
+const idleIntervalMs = 10000;
 
 class RealtimeHub {
   private listeners = new Set<Listener>();
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
+  private started = false;
+
+  start(): void {
+    if (this.started) {
+      return;
+    }
+
+    this.started = true;
+    this.schedule(0);
+  }
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
-
-    if (this.listeners.size === 1) {
-      this.schedule(0);
-    }
+    this.kick();
 
     return () => {
       this.listeners.delete(listener);
-
-      if (this.listeners.size === 0) {
-        this.stop();
-      }
     };
   }
 
   kick(): void {
-    if (this.listeners.size === 0) {
-      return;
-    }
-
-    if (this.polling) {
+    if (!this.started || this.polling) {
       return;
     }
 
@@ -51,6 +52,8 @@ class RealtimeHub {
   }
 
   stop(): void {
+    this.started = false;
+
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -69,36 +72,53 @@ class RealtimeHub {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.polling) {
+    if (this.polling || !this.started) {
       return;
     }
 
     this.polling = true;
     const startedAt = Date.now();
+    let hasActiveRules = false;
 
     try {
-      const { rows } = await pool.query<{ code: string }>(
-        "SELECT code FROM watchlist_items ORDER BY id ASC"
+      const rulesResult = await query<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM alert_rules WHERE enabled = 1"
       );
-      const codes = rows.map((row) => row.code);
+      hasActiveRules = Number(rulesResult.rows[0]?.count ?? 0) > 0;
 
-      if (codes.length > 0 && this.listeners.size > 0) {
-        const quoteMap = await fetchQuotesFast(codes);
-        const payload: QuotesPayload = {
-          type: "quotes",
-          time: new Date().toISOString(),
-          items: codes.map((code) => ({
-            code,
-            quote: quoteMap[code]?.quote ?? null,
-            error: quoteMap[code]?.error ?? null,
-          })),
-        };
+      const hasSubscribers = this.listeners.size > 0;
 
-        for (const listener of this.listeners) {
-          try {
-            listener(payload);
-          } catch {
-            // 单个订阅者写入失败不影响其他连接
+      if (hasSubscribers || hasActiveRules) {
+        const codeResult = await query<{ code: string }>(
+          "SELECT code FROM watchlist_items ORDER BY id ASC"
+        );
+        const codes = codeResult.rows.map((row) => row.code);
+
+        if (codes.length > 0) {
+          const quoteMap = await fetchQuotesFast(codes);
+
+          if (hasSubscribers) {
+            const payload: QuotesPayload = {
+              type: "quotes",
+              time: new Date().toISOString(),
+              items: codes.map((code) => ({
+                code,
+                quote: quoteMap[code]?.quote ?? null,
+                error: quoteMap[code]?.error ?? null,
+              })),
+            };
+
+            for (const listener of this.listeners) {
+              try {
+                listener(payload);
+              } catch {
+                // 单个订阅者写入失败不影响其他连接
+              }
+            }
+          }
+
+          if (hasActiveRules) {
+            await evaluateAlerts(quoteMap);
           }
         }
       }
@@ -111,9 +131,12 @@ class RealtimeHub {
     } finally {
       this.polling = false;
 
-      if (this.listeners.size > 0) {
+      if (this.started) {
+        const active = this.listeners.size > 0 || hasActiveRules;
         const elapsed = Date.now() - startedAt;
-        this.schedule(Math.max(500, pollIntervalMs - elapsed));
+        this.schedule(
+          active ? Math.max(500, activeIntervalMs - elapsed) : idleIntervalMs
+        );
       }
     }
   }

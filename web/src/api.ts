@@ -41,6 +41,55 @@ export type QuotesStreamPayload = {
   items: QuoteStreamItem[];
 };
 
+export type MailSettings = {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  hasPassword: boolean;
+  fromName: string;
+  fromEmail: string;
+  recipients: string[];
+  configured: boolean;
+};
+
+export type MailSettingsInput = {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPassword?: string;
+  fromName: string;
+  fromEmail: string;
+  recipients: string[];
+};
+
+export type AlertDirection = "above" | "below";
+
+export type AlertRule = {
+  id: number;
+  code: string;
+  name: string;
+  direction: AlertDirection;
+  threshold: number;
+  enabled: boolean;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+};
+
+export type AlertEvent = {
+  id: number;
+  ruleId: number | null;
+  code: string;
+  name: string;
+  direction: AlertDirection;
+  threshold: number;
+  price: number;
+  emailStatus: string;
+  emailError: string | null;
+  triggeredAt: string;
+};
+
 export type KlineResult = {
   code: string;
   period: string;
@@ -107,5 +156,62 @@ export const api = {
     }
 
     return request(`/api/stocks/${code}/klines?${query.toString()}`);
+  },
+
+  getMailSettings(): Promise<MailSettings> {
+    return request("/api/settings/mail");
+  },
+
+  saveMailSettings(
+    input: MailSettingsInput
+  ): Promise<MailSettings & { message: string }> {
+    return request("/api/settings/mail", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  },
+
+  testMail(): Promise<{ ok: boolean; message: string }> {
+    return request("/api/settings/mail/test", { method: "POST" });
+  },
+
+  listAlerts(): Promise<{ items: AlertRule[] }> {
+    return request("/api/alerts");
+  },
+
+  addAlert(input: {
+    code: string;
+    direction: AlertDirection;
+    threshold: number;
+  }): Promise<{ item: AlertRule }> {
+    return request("/api/alerts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateAlert(
+    id: number,
+    patch: Partial<{
+      enabled: boolean;
+      threshold: number;
+      direction: AlertDirection;
+    }>
+  ): Promise<{ item: AlertRule }> {
+    return request(`/api/alerts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+  },
+
+  removeAlert(id: number): Promise<{ ok: boolean }> {
+    return request(`/api/alerts/${id}`, { method: "DELETE" });
+  },
+
+  listAlertEvents(): Promise<{ items: AlertEvent[] }> {
+    return request("/api/alerts/events");
   },
 };
