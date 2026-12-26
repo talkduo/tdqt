@@ -999,9 +999,13 @@ export default function App() {
         </div>
       </header>
 
-      {view === "settings" ? (
+      <div
+        className={`page-host${view === "settings" ? "" : " page-hidden"}`}
+      >
         <SettingsPage />
-      ) : view === "search" ? (
+      </div>
+
+      <div className={`page-host${view === "search" ? "" : " page-hidden"}`}>
         <SearchPage
           existingCodes={items.map((item) => item.code)}
           onWatchAdded={() => {
@@ -1010,9 +1014,10 @@ export default function App() {
           }}
           onOpenSettings={() => setView("settings")}
         />
-      ) : (
+      </div>
+
       <main
-        className="layout"
+        className={`layout${view === "market" ? "" : " page-hidden"}`}
         style={{
           gridTemplateColumns: leftCollapsed
             ? "48px minmax(0, 1fr)"
@@ -1476,7 +1481,6 @@ export default function App() {
           </div>
         </section>
       </main>
-      )}
 
       {chartMenu && selectedItem && (
         <div
@@ -1496,17 +1500,23 @@ export default function App() {
         </div>
       )}
 
-      {view === "market" && chatOpen && selectedItem && (
-        <ChartChat
-          context={{
-            code: selectedItem.code,
-            name: selectedItem.name || selectedItem.code,
-            period: isKlinePeriod(period) ? period : "day",
-            from: currentRange.from,
-            to: currentRange.to,
-          }}
-          onClose={() => setChatOpen(false)}
-        />
+      {chatOpen && selectedItem && (
+        <div
+          className={`chat-host${
+            view === "market" ? "" : " chat-host-hidden"
+          }`}
+        >
+          <ChartChat
+            context={{
+              code: selectedItem.code,
+              name: selectedItem.name || selectedItem.code,
+              period: isKlinePeriod(period) ? period : "day",
+              from: currentRange.from,
+              to: currentRange.to,
+            }}
+            onClose={() => setChatOpen(false)}
+          />
+        </div>
       )}
     </div>
   );

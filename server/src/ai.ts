@@ -42,6 +42,13 @@ export type AiSearchResult = {
   steps: AiSearchStep[];
 };
 
+export type AiSearchProgress = {
+  signal?: AbortSignal;
+  onStage?: (stage: string) => void;
+  onItems?: (items: AiSearchItem[], mode: "replace" | "append") => void;
+  onSteps?: (steps: AiSearchStep[]) => void;
+};
+
 export type ChartChatContext = {
   code: string;
   name?: string;
@@ -213,6 +220,320 @@ async function chatCompletion(
   return message;
 }
 
+type ChatStreamOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  stopAfterFirstContent?: boolean;
+};
+
+type StreamDeltaToolCall = {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+};
+
+type StreamPayload = {
+  choices?: Array<{
+    delta?: {
+      content?: string | null;
+      tool_calls?: StreamDeltaToolCall[];
+    };
+    message?: ChatMessage;
+    finish_reason?: string | null;
+  }>;
+  error?: { message?: string };
+};
+
+function parseAiErrorDetail(text: string): string {
+  let detail = text.slice(0, 300);
+
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    const message =
+      typeof parsed.error === "string"
+        ? parsed.error
+        : parsed.error?.message || parsed.message;
+    if (message) {
+      detail = message;
+    }
+  } catch {
+    // 保留原始响应片段
+  }
+
+  return detail;
+}
+
+async function chatCompletionStream(
+  settings: AiSettings,
+  messages: ChatMessage[],
+  tools?: ToolDefinition[],
+  options: ChatStreamOptions = {}
+): Promise<ChatMessage> {
+  const endpoint = `${settings.baseUrl.trim().replace(/\/+$/, "")}/chat/completions`;
+  const timeoutMs = options.timeoutMs ?? 90000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  let stopAfterContent = false;
+
+  try {
+    let response: Response;
+
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${settings.apiKey.trim()}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          model: settings.model.trim(),
+          messages,
+          temperature: 0.1,
+          stream: true,
+          ...(tools && tools.length > 0
+            ? { tools, tool_choice: "auto" }
+            : {}),
+        }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (externalSignal?.aborted) {
+        throw new StockUpstreamError("检索任务已取消");
+      }
+
+      if (timedOut) {
+        throw new StockUpstreamError("AI 接口请求超时");
+      }
+
+      const cause = (error as { cause?: { message?: string } }).cause
+        ?.message;
+      throw new StockUpstreamError(
+        `AI 接口连接失败：${cause || aiMessage(error)}`
+      );
+    }
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new StockUpstreamError(
+        `AI 接口返回错误（HTTP ${response.status}）：${parseAiErrorDetail(text)}`
+      );
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+
+    if (!contentType.includes("text/event-stream") || !response.body) {
+      const text = await response.text();
+      let payload: {
+        choices?: Array<{ message?: ChatMessage }>;
+        error?: { message?: string };
+      };
+
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        throw new StockUpstreamError("AI 接口返回内容不是合法 JSON");
+      }
+
+      if (payload.error?.message) {
+        throw new StockUpstreamError(
+          `AI 接口返回错误：${payload.error.message}`
+        );
+      }
+
+      const message = payload.choices?.[0]?.message;
+
+      if (!message) {
+        throw new StockUpstreamError("AI 接口返回中没有 choices[0].message");
+      }
+
+      return message;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let content = "";
+    const toolCallMap = new Map<
+      number,
+      { id: string; name: string; arguments: string }
+    >();
+
+    const consumeLine = (line: string): boolean => {
+      const trimmed = line.trim();
+
+      if (!trimmed.startsWith("data:")) {
+        return false;
+      }
+
+      const data = trimmed.slice(5).trim();
+
+      if (!data) {
+        return false;
+      }
+
+      if (data === "[DONE]") {
+        return true;
+      }
+
+      let payload: StreamPayload;
+
+      try {
+        payload = JSON.parse(data) as StreamPayload;
+      } catch {
+        return false;
+      }
+
+      if (payload.error?.message) {
+        throw new StockUpstreamError(
+          `AI 接口返回错误：${payload.error.message}`
+        );
+      }
+
+      const delta = payload.choices?.[0]?.delta;
+
+      if (!delta) {
+        return false;
+      }
+
+      if (typeof delta.content === "string" && delta.content) {
+        content += delta.content;
+
+        if (
+          options.stopAfterFirstContent &&
+          toolCallMap.size === 0 &&
+          !Array.isArray(delta.tool_calls)
+        ) {
+          stopAfterContent = true;
+          return true;
+        }
+      }
+
+      if (Array.isArray(delta.tool_calls)) {
+        for (const [fallbackIndex, part] of delta.tool_calls.entries()) {
+          const index =
+            typeof part.index === "number" ? part.index : fallbackIndex;
+          let entry = toolCallMap.get(index);
+
+          if (!entry) {
+            entry = { id: "", name: "", arguments: "" };
+            toolCallMap.set(index, entry);
+          }
+
+          if (part.id) {
+            entry.id = part.id;
+          }
+
+          if (part.function?.name) {
+            entry.name += part.function.name;
+          }
+
+          if (typeof part.function?.arguments === "string") {
+            entry.arguments += part.function.arguments;
+          }
+        }
+      }
+
+      return false;
+    };
+
+    let finished = false;
+
+    while (!finished) {
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (stopAfterContent) {
+          break;
+        }
+
+        if (externalSignal?.aborted) {
+          throw new StockUpstreamError("检索任务已取消");
+        }
+
+        if (timedOut) {
+          throw new StockUpstreamError("AI 接口请求超时");
+        }
+
+        throw new StockUpstreamError(
+          `AI 接口流式读取失败：${aiMessage(error)}`
+        );
+      }
+
+      if (chunk.done) {
+        break;
+      }
+
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+
+      for (const line of lines) {
+        if (consumeLine(line)) {
+          finished = true;
+          break;
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      consumeLine(buffer);
+    }
+
+    if (stopAfterContent) {
+      controller.abort();
+      try {
+        await reader.cancel();
+      } catch {
+        // 忽略取消流时的异常
+      }
+    }
+
+    const toolCalls: ChatToolCall[] = [...toolCallMap.entries()]
+      .sort((left, right) => left[0] - right[0])
+      .map(([index, entry]) => ({
+        id: entry.id || `call_${index}`,
+        type: "function",
+        function: {
+          name: entry.name,
+          arguments: entry.arguments,
+        },
+      }));
+
+    return {
+      role: "assistant",
+      content: content || null,
+      ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+    };
+  } finally {
+    clearTimeout(timeoutTimer);
+
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
 export async function testAiConnection(
   settings: AiSettings
 ): Promise<string> {
@@ -341,6 +662,13 @@ type LevelMatchDetail = {
 type LevelMatchItem = AiSearchItem & {
   matchedLevels: LevelMatchDetail[];
   barsChecked: number;
+};
+
+type MatchExecutionHooks = {
+  signal?: AbortSignal;
+  onStart?: (candidateCount: number) => void;
+  onProgress?: (checked: number, total: number, matched: number) => void;
+  onMatch?: (match: LevelMatchItem) => void;
 };
 
 const filterProperties = {
@@ -562,7 +890,10 @@ const chartExtraTools: ToolDefinition[] = [
   },
 ];
 
-async function executeMatchPriceLevels(args: Record<string, unknown>) {
+async function executeMatchPriceLevels(
+  args: Record<string, unknown>,
+  hooks?: MatchExecutionHooks
+) {
   const rawLevels = Array.isArray(args.levels) ? args.levels : [];
   const levels = Array.from(
     new Set(
@@ -598,8 +929,17 @@ async function executeMatchPriceLevels(args: Record<string, unknown>) {
   const screened = await screenStocks(filters);
   const candidates = screened.items;
   let failedCount = 0;
+  let checkedCount = 0;
+  let matchedCount = 0;
+  hooks?.onStart?.(candidates.length);
 
   const results = await mapLimit(candidates, 8, async (item) => {
+    if (hooks?.signal?.aborted) {
+      checkedCount += 1;
+      hooks?.onProgress?.(checkedCount, candidates.length, matchedCount);
+      return null;
+    }
+
     try {
       const rows = await fetchKlines(item.code, {
         period: "day",
@@ -650,10 +990,15 @@ async function executeMatchPriceLevels(args: Record<string, unknown>) {
         barsChecked: rows.length,
       };
 
+      matchedCount += 1;
+      hooks?.onMatch?.(match);
       return match;
     } catch {
       failedCount += 1;
       return null;
+    } finally {
+      checkedCount += 1;
+      hooks?.onProgress?.(checkedCount, candidates.length, matchedCount);
     }
   });
 
@@ -708,7 +1053,8 @@ type ChartRuntime = {
 async function executeTool(
   name: string,
   args: Record<string, unknown>,
-  chartCtx?: ChartRuntime
+  chartCtx?: ChartRuntime,
+  toolHooks?: { match?: MatchExecutionHooks }
 ): Promise<ToolExecution> {
   if (name === "screen_stocks") {
     const result = await screenStocks(extractScreenArgs(args));
@@ -723,7 +1069,7 @@ async function executeTool(
   }
 
   if (name === "match_price_levels") {
-    const result = await executeMatchPriceLevels(args);
+    const result = await executeMatchPriceLevels(args, toolHooks?.match);
     return {
       result,
       summary: `检查 ${result.checked} 只候选，匹配 ${result.matchedCount} 只`,
@@ -840,6 +1186,40 @@ function toAiItem(item: {
     change60d: item.change60d ?? null,
     ...(item.note ? { note: item.note } : {}),
   };
+}
+
+function levelMatchToAiItem(
+  match: LevelMatchItem,
+  months: number
+): AiSearchItem {
+  const fieldMap: Record<string, string> = {
+    close: "收盘",
+    high: "最高",
+    low: "最低",
+    open: "开盘",
+  };
+  const note =
+    match.matchedLevels.length > 0
+      ? `近${months}个月出现：` +
+        match.matchedLevels
+          .map(
+            (entry) =>
+              `${entry.level}（${entry.date} ${
+                fieldMap[entry.field] ?? entry.field
+              } ${entry.value}）`
+          )
+          .join("、")
+      : undefined;
+
+  return toAiItem({
+    code: match.code,
+    name: match.name,
+    market: match.market,
+    price: match.price,
+    percent: match.percent,
+    change60d: match.change60d,
+    note,
+  });
 }
 
 function collectToolItems(
@@ -975,7 +1355,10 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票检�
 4. 若候选过多可缩小条件；若严格匹配结果为 0，直接如实说明未找到匹配股票，不要反复放宽容差或重复调用同一工具；如确需放宽条件，最多再试 1 次并在回答中明确说明实际执行的容差、条件、数据时间和结果数量。
 5. 最终用中文简洁回答，列出匹配股票的代码、名称、最新价、涨跌幅和匹配说明；不要给出投资建议。`;
 
-export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
+export async function runAiSearch(
+  userQuery: string,
+  progress?: AiSearchProgress
+): Promise<AiSearchResult> {
   const settings = await getAiSettings();
 
   if (!isAiConfigured(settings)) {
@@ -990,8 +1373,36 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
   const stockStore = new Map<string, AiSearchItem>();
   let matchCalled = false;
 
+  const checkAborted = () => {
+    if (progress?.signal?.aborted) {
+      throw new StockInputError("检索任务已取消");
+    }
+  };
+  const emitItems = (mode: "replace" | "append" = "replace") => {
+    progress?.onItems?.(
+      Array.from(stockStore.values()).slice(0, 100),
+      mode
+    );
+  };
+  const pushStep = (step: AiSearchStep) => {
+    steps.push(step);
+    progress?.onSteps?.([...steps]);
+  };
+
   for (let iteration = 0; iteration < 6; iteration += 1) {
-    const message = await chatCompletion(settings, messages, aiTools);
+    checkAborted();
+    progress?.onStage?.(
+      iteration === 0
+        ? "AI 正在理解需求并规划检索..."
+        : matchCalled
+          ? "AI 正在核对匹配结果..."
+          : "AI 正在分析检索结果..."
+    );
+
+    const message = await chatCompletionStream(settings, messages, aiTools, {
+      signal: progress?.signal,
+    });
+    checkAborted();
     const toolCalls = Array.isArray(message.tool_calls)
       ? message.tool_calls
       : [];
@@ -1012,6 +1423,7 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
     });
 
     for (const call of toolCalls) {
+      checkAborted();
       const toolName = call.function?.name || "";
       let args: Record<string, unknown> = {};
       let toolOutput: unknown;
@@ -1027,20 +1439,65 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
         args = {};
       }
 
+      if (toolName === "screen_stocks") {
+        progress?.onStage?.("正在筛选全市场股票...");
+      } else if (toolName === "match_price_levels") {
+        progress?.onStage?.("正在筛选候选股票...");
+      } else {
+        progress?.onStage?.(`正在调用接口 ${toolName} 获取数据...`);
+      }
+
+      const matchMonths = Math.min(
+        24,
+        Math.max(1, numArg(args.months) ?? 2)
+      );
+      const matchHooks: MatchExecutionHooks | undefined =
+        toolName === "match_price_levels"
+          ? {
+              signal: progress?.signal,
+              onStart: (candidateCount) => {
+                stockStore.clear();
+                emitItems("replace");
+                progress?.onStage?.(
+                  `正在逐只检查 ${candidateCount} 只候选股票的历史 K 线...`
+                );
+              },
+              onProgress: (checked, total, matched) => {
+                if (checked === total || checked % 5 === 0) {
+                  progress?.onStage?.(
+                    `正在检查候选股票 ${checked}/${total}，已匹配 ${matched} 只`
+                  );
+                }
+              },
+              onMatch: (match) => {
+                const item = levelMatchToAiItem(match, matchMonths);
+                stockStore.set(item.code, item);
+                progress?.onItems?.([item], "append");
+              },
+            }
+          : undefined;
+
       try {
-        const execution = await executeTool(toolName, args);
+        const execution = await executeTool(toolName, args, undefined, {
+          match: matchHooks,
+        });
         toolOutput = execution.result;
         summary = execution.summary;
         if (toolName === "match_price_levels") {
           matchCalled = true;
         }
         collectToolItems(toolName, toolOutput, stockStore, matchCalled);
+        emitItems("replace");
       } catch (error) {
+        if (progress?.signal?.aborted) {
+          throw new StockInputError("检索任务已取消");
+        }
+
         toolOutput = { error: aiMessage(error) };
         summary = `调用失败：${aiMessage(error)}`;
       }
 
-      steps.push({ tool: toolName, summary });
+      pushStep({ tool: toolName, summary });
 
       const serialized = JSON.stringify(toolOutput);
       messages.push({
@@ -1061,7 +1518,6 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
     steps,
   };
 }
-
 
 function computeMaValues(
   rows: Array<{ open: number; high: number; low: number; close: number; volume?: number; date: string }>

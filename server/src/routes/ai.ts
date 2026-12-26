@@ -10,6 +10,21 @@ import {
   type ChartChatTurn,
 } from "../ai";
 import {
+  beginChatSession,
+  completeChatSession,
+  deleteChatSession,
+  failChatSession,
+  getChatSession,
+} from "../chatSessions";
+import {
+  deleteSearchTask,
+  getSearchTask,
+  listSearchTasks,
+  startSearchTask,
+  subscribeSearchTask,
+  type SearchTaskEvent,
+} from "../searchTasks";
+import {
   normalizeStockCode,
   StockInputError,
   type KlineAdjust,
@@ -107,6 +122,194 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  app.get("/api/ai/search/tasks", async () => {
+    return { tasks: await listSearchTasks() };
+  });
+
+  app.post<{ Body: { query?: unknown; taskId?: unknown } }>(
+    "/api/ai/search/tasks",
+    async (request, reply) => {
+      const body = request.body ?? {};
+      const queryText =
+        typeof body.query === "string" ? body.query.trim() : "";
+
+      if (!queryText) {
+        throw new StockInputError(
+          "请输入检索需求，例如：2个月涨跌幅在2%到3%之间的股票"
+        );
+      }
+
+      if (queryText.length > 500) {
+        throw new StockInputError("检索需求不能超过 500 个字符");
+      }
+
+      const taskId =
+        typeof body.taskId === "string" && body.taskId.trim()
+          ? body.taskId.trim()
+          : undefined;
+      const task = await startSearchTask(queryText, taskId);
+      reply.code(201);
+      return { task };
+    }
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/api/ai/search/tasks/:id",
+    async (request, reply) => {
+      const task = await getSearchTask(request.params.id);
+
+      if (!task) {
+        reply.code(404);
+        return { error: "检索任务不存在" };
+      }
+
+      return { task };
+    }
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    "/api/ai/search/tasks/:id",
+    async (request) => {
+      await deleteSearchTask(request.params.id);
+      return { ok: true };
+    }
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/api/ai/search/tasks/:id/stream",
+    async (request, reply) => {
+      const id = request.params.id;
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+
+      let closed = false;
+      let unsubscribe = () => undefined as void;
+      let heartbeat: NodeJS.Timeout | null = null;
+
+      const cleanup = () => {
+        if (closed) {
+          return;
+        }
+
+        closed = true;
+
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+
+        unsubscribe();
+
+        try {
+          reply.raw.end();
+        } catch {
+          // 连接已关闭
+        }
+      };
+
+      const writeEvent = (event: SearchTaskEvent): boolean => {
+        if (closed) {
+          return false;
+        }
+
+        try {
+          reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+          return true;
+        } catch {
+          cleanup();
+          return false;
+        }
+      };
+
+      try {
+        const subscription = await subscribeSearchTask(id, (event) => {
+          if (closed) {
+            return;
+          }
+
+          if (!writeEvent(event)) {
+            return;
+          }
+
+          if (event.type === "done" || event.type === "error") {
+            cleanup();
+          }
+        });
+        unsubscribe = subscription.unsubscribe;
+
+        if (closed) {
+          unsubscribe();
+          return;
+        }
+
+        if (subscription.terminal) {
+          cleanup();
+          return;
+        }
+
+        heartbeat = setInterval(() => {
+          if (!closed) {
+            try {
+              reply.raw.write(": ping\n\n");
+            } catch {
+              cleanup();
+            }
+          }
+        }, 15000);
+        request.raw.on("close", cleanup);
+      } catch {
+        cleanup();
+      }
+    }
+  );
+
+  app.get<{ Querystring: { key?: string } }>(
+    "/api/ai/chart-session",
+    async (request) => {
+      const key =
+        typeof request.query.key === "string" ? request.query.key.trim() : "";
+
+      if (!key || key.length > 300) {
+        throw new StockInputError("会话标识不正确");
+      }
+
+      const session = await getChatSession(key);
+      return {
+        session: session ?? {
+          key,
+          code: "",
+          name: "",
+          period: "day",
+          from: null,
+          to: null,
+          messages: [],
+          pending: false,
+          updatedAt: "",
+        },
+      };
+    }
+  );
+
+  app.delete<{ Querystring: { key?: string } }>(
+    "/api/ai/chart-session",
+    async (request) => {
+      const key =
+        typeof request.query.key === "string" ? request.query.key.trim() : "";
+
+      if (!key || key.length > 300) {
+        throw new StockInputError("会话标识不正确");
+      }
+
+      await deleteChatSession(key);
+      return { ok: true };
+    }
+  );
+
   app.post<{ Body: { query?: unknown } }>(
     "/api/ai/search",
     async (request) => {
@@ -135,6 +338,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       from?: unknown;
       to?: unknown;
       messages?: unknown;
+      sessionKey?: unknown;
     };
   }>("/api/ai/chart-chat", async (request) => {
     const body = request.body ?? {};
@@ -203,21 +407,63 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       throw new StockInputError("请输入要询问 AI 的问题");
     }
 
-    const result = await runChartChat(
-      {
-        code,
-        name:
-          typeof body.name === "string" && body.name.trim()
-            ? body.name.trim()
-            : undefined,
-        period,
-        adjust,
-        from,
-        to,
-      },
-      trimmedTurns
-    );
+    const sessionKey =
+      typeof body.sessionKey === "string" && body.sessionKey.trim()
+        ? body.sessionKey.trim()
+        : undefined;
 
-    return result;
+    if (sessionKey && sessionKey.length > 300) {
+      throw new StockInputError("会话标识不正确");
+    }
+
+    const displayName =
+      typeof body.name === "string" && body.name.trim()
+        ? body.name.trim()
+        : code;
+
+    if (sessionKey) {
+      await beginChatSession(
+        sessionKey,
+        {
+          code,
+          name: displayName,
+          period,
+          from: from ?? null,
+          to: to ?? null,
+        },
+        trimmedTurns
+      );
+    }
+
+    try {
+      const result = await runChartChat(
+        {
+          code,
+          name: displayName,
+          period,
+          adjust,
+          from,
+          to,
+        },
+        trimmedTurns
+      );
+
+      if (sessionKey) {
+        await completeChatSession(
+          sessionKey,
+          trimmedTurns,
+          result.answer,
+          result.steps
+        );
+      }
+
+      return result;
+    } catch (error) {
+      if (sessionKey) {
+        await failChatSession(sessionKey).catch(() => undefined);
+      }
+
+      throw error;
+    }
   });
 }

@@ -167,6 +167,58 @@ export type AiSearchResult = {
   steps: AiSearchStep[];
 };
 
+export type SearchTaskStatus = "running" | "done" | "error";
+
+export type SearchTask = {
+  id: string;
+  query: string;
+  status: SearchTaskStatus;
+  stage: string | null;
+  answer: string;
+  steps: AiSearchStep[];
+  items: AiSearchItem[];
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SearchTaskSummary = {
+  id: string;
+  query: string;
+  status: SearchTaskStatus;
+  stage: string | null;
+  error: string | null;
+  itemCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ChatSessionMessage = {
+  role: "user" | "assistant";
+  content: string;
+  steps?: AiSearchStep[];
+};
+
+export type ChartChatSession = {
+  key: string;
+  code: string;
+  name: string;
+  period: string;
+  from: string | null;
+  to: string | null;
+  messages: ChatSessionMessage[];
+  pending: boolean;
+  updatedAt: string;
+};
+
+export type SearchTaskEvent =
+  | { type: "snapshot"; task: SearchTask }
+  | { type: "stage"; stage: string | null }
+  | { type: "items"; mode: "replace" | "append"; items: AiSearchItem[] }
+  | { type: "steps"; steps: AiSearchStep[] }
+  | { type: "done"; task: SearchTask }
+  | { type: "error"; error: string };
+
 export type ChartChatTurn = {
   role: "user" | "assistant";
   content: string;
@@ -180,6 +232,7 @@ export type ChartChatInput = {
   from?: string;
   to?: string;
   messages: ChartChatTurn[];
+  sessionKey?: string;
 };
 
 export type ChartChatResult = {
@@ -350,6 +403,47 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query }),
+    });
+  },
+
+  listSearchTasks(): Promise<{ tasks: SearchTaskSummary[] }> {
+    return request("/api/ai/search/tasks");
+  },
+
+  createSearchTask(
+    query: string,
+    taskId?: string
+  ): Promise<{ task: SearchTask }> {
+    return request("/api/ai/search/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, ...(taskId ? { taskId } : {}) }),
+    });
+  },
+
+  getSearchTask(id: string): Promise<{ task: SearchTask }> {
+    return request(`/api/ai/search/tasks/${encodeURIComponent(id)}`);
+  },
+
+  deleteSearchTask(id: string): Promise<{ ok: boolean }> {
+    return request(`/api/ai/search/tasks/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  searchTaskStreamUrl(id: string): string {
+    return `/api/ai/search/tasks/${encodeURIComponent(id)}/stream`;
+  },
+
+  getChartSession(key: string): Promise<{ session: ChartChatSession }> {
+    return request(
+      `/api/ai/chart-session?key=${encodeURIComponent(key)}`
+    );
+  },
+
+  deleteChartSession(key: string): Promise<{ ok: boolean }> {
+    return request(`/api/ai/chart-session?key=${encodeURIComponent(key)}`, {
+      method: "DELETE",
     });
   },
 

@@ -1814,3 +1814,149 @@ body.resizing {
   overflow-y: auto;
   padding: 6px 0;
 }
+
+/* 多页面常驻（切换隐藏不卸载）与后台任务切换 */
+.app-shell {
+  position: relative;
+  overflow: hidden;
+}
+
+.page-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page-host.page-hidden,
+.layout.page-hidden {
+  position: absolute;
+  top: 40px;
+  left: -200vw;
+  width: 100vw;
+  height: calc(100vh - 40px);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.chat-host-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 检索任务流式状态与历史记录 */
+.search-results-section .section-head {
+  flex-wrap: wrap;
+}
+
+.search-stage,
+.search-task-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.search-delete-current {
+  margin-left: auto;
+}
+
+.search-history-list {
+  border-top: 1px solid var(--border);
+}
+
+.search-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.search-history-row.active {
+  background: var(--active);
+}
+
+.search-history-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 4px;
+  color: var(--text);
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.search-history-query {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-history-meta {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-history-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 检索结果行流式生成动画：边缘轮廓逐渐显现 */
+.search-row {
+  position: relative;
+}
+
+.search-row.is-new {
+  animation: rowContentReveal 450ms ease-out;
+}
+
+.search-row.is-new::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--text);
+  pointer-events: none;
+  opacity: 0;
+  animation: rowOutlineReveal 1100ms ease-out forwards;
+}
+
+@keyframes rowContentReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes rowOutlineReveal {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  25% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+  100% {
+    opacity: 0;
+    clip-path: inset(0 0 0 0);
+  }
+}

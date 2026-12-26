@@ -10,7 +10,11 @@ import {
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
-import { api, type AiSearchStep, type ChartChatTurn } from "./api";
+import {
+  api,
+  type AiSearchStep,
+  type ChatSessionMessage,
+} from "./api";
 
 export type ChartChatContext = {
   code: string;
@@ -20,7 +24,9 @@ export type ChartChatContext = {
   to: string;
 };
 
-type Message = ChartChatTurn & {
+type Message = ChatSessionMessage & {
+  role: "user" | "assistant";
+  content: string;
   steps?: AiSearchStep[];
 };
 
@@ -78,19 +84,85 @@ function MarkdownContent({ content }: { content: string }) {
 export function ChartChat({ context, onClose }: ChartChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [localLoading, setLocalLoading] = useState(false);
+  const [serverPending, setServerPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [width, setWidth] = useState(getStoredWidth);
   const [collapsed, setCollapsed] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const contextKey = `${context.code}|${context.period}|${context.from}|${context.to}`;
+  const contextKeyRef = useRef(contextKey);
+  const requestVersionRef = useRef(0);
+
+  contextKeyRef.current = contextKey;
+
+  const loading = localLoading || serverPending;
 
   useEffect(() => {
+    let cancelled = false;
+    requestVersionRef.current += 1;
+    const version = requestVersionRef.current;
     setMessages([]);
+    setServerPending(false);
+    setLocalLoading(false);
     setInput("");
     setError(null);
-    setLoading(false);
+
+    api
+      .getChartSession(contextKey)
+      .then((response) => {
+        if (cancelled || requestVersionRef.current !== version) {
+          return;
+        }
+
+        if (contextKeyRef.current !== contextKey) {
+          return;
+        }
+
+        setMessages(response.session.messages);
+        setServerPending(response.session.pending);
+      })
+      .catch(() => {
+        // 读取会话失败时从空对话开始
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [contextKey]);
+
+
+  useEffect(() => {
+    if (!serverPending || localLoading) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      if (cancelled) {
+        return;
+      }
+
+      api
+        .getChartSession(contextKey)
+        .then((response) => {
+          if (cancelled || contextKeyRef.current !== contextKey) {
+            return;
+          }
+
+          setMessages(response.session.messages);
+          setServerPending(response.session.pending);
+        })
+        .catch(() => {
+          // 轮询失败时继续等待
+        });
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [serverPending, localLoading, contextKey]);
 
   useEffect(() => {
     try {
@@ -139,6 +211,9 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
       return;
     }
 
+    const requestKey = contextKey;
+    const requestContext = context;
+    const versionBefore = requestVersionRef.current;
     const nextMessages: Message[] = [
       ...messages,
       { role: "user", content: question },
@@ -146,29 +221,78 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
     setMessages(nextMessages);
     setInput("");
     setError(null);
-    setLoading(true);
+    setLocalLoading(true);
 
     try {
       const result = await api.chartChat({
-        code: context.code,
-        name: context.name,
-        period: context.period,
+        code: requestContext.code,
+        name: requestContext.name,
+        period: requestContext.period,
         adjust: "none",
-        from: context.from,
-        to: context.to,
+        from: requestContext.from,
+        to: requestContext.to,
         messages: nextMessages.map(({ role, content }) => ({ role, content })),
+        sessionKey: requestKey,
       });
 
-      setMessages((previous) => [
-        ...previous,
-        { role: "assistant", content: result.answer, steps: result.steps },
-      ]);
+      if (
+        contextKeyRef.current === requestKey &&
+        requestVersionRef.current === versionBefore
+      ) {
+        setMessages((previous) => [
+          ...previous,
+          { role: "assistant", content: result.answer, steps: result.steps },
+        ]);
+        setServerPending(false);
+      }
+    } catch (requestError) {
+      if (
+        contextKeyRef.current === requestKey &&
+        requestVersionRef.current === versionBefore
+      ) {
+        setError(
+          requestError instanceof Error ? requestError.message : "AI 分析失败"
+        );
+
+        api
+          .getChartSession(requestKey)
+          .then((response) => {
+            if (
+              contextKeyRef.current === requestKey &&
+              requestVersionRef.current === versionBefore
+            ) {
+              setMessages(response.session.messages);
+              setServerPending(false);
+            }
+          })
+          .catch(() => undefined);
+      }
+    } finally {
+      if (contextKeyRef.current === requestKey) {
+        setLocalLoading(false);
+      }
+    }
+  }
+
+  async function handleClear(closeAfter = false) {
+    requestVersionRef.current += 1;
+    const key = contextKey;
+    setMessages([]);
+    setInput("");
+    setError(null);
+    setLocalLoading(false);
+    setServerPending(false);
+
+    try {
+      await api.deleteChartSession(key);
     } catch (requestError) {
       setError(
-        requestError instanceof Error ? requestError.message : "AI 分析失败"
+        requestError instanceof Error ? requestError.message : "清空对话失败"
       );
-    } finally {
-      setLoading(false);
+    }
+
+    if (closeAfter) {
+      onClose();
     }
   }
 
@@ -224,6 +348,22 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
           <button
             type="button"
             className="text-btn"
+            title="清空当前对话并覆盖已保存记录"
+            onClick={() => void handleClear()}
+          >
+            新对话
+          </button>
+          <button
+            type="button"
+            className="text-btn"
+            title="删除当前对话记录并关闭面板"
+            onClick={() => void handleClear(true)}
+          >
+            删除
+          </button>
+          <button
+            type="button"
+            className="text-btn"
             onClick={() => setCollapsed(true)}
           >
             收起
@@ -237,7 +377,7 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
       <div className="chat-body" ref={bodyRef}>
         {messages.length === 0 && !loading && (
           <div className="chat-empty">
-            <div>已加载当前蜡烛图数据，可直接提问。</div>
+            <div>已加载当前蜡烛图数据，可直接提问；对话会自动保存。</div>
             <div className="chat-tips">
               <div>例如：</div>
               {suggestions.map((suggestion) => (
@@ -278,7 +418,9 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
           </div>
         ))}
 
-        {loading && <div className="chat-loading">AI 正在读取图表数据并思考...</div>}
+        {loading && (
+          <div className="chat-loading">AI 正在读取图表数据并思考...</div>
+        )}
         {error && <div className="form-message error">{error}</div>}
       </div>
 
