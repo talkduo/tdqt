@@ -428,7 +428,7 @@ export const aiTools: ToolDefinition[] = [
     function: {
       name: "match_price_levels",
       description:
-        "按条件选出一批候选股票后，逐只读取近 N 个月日 K 线（前复权开/高/低/收），检查历史价格中是否存在指定价格集合，例如 {9.143, 9.168}。用于检索价格历史中包含某些特定价位的股票。",
+        "按条件选出一批候选股票后，逐只读取近 N 个月日 K 线（前复权开/高/低/收），检查历史价格中是否存在指定价格集合，例如 {9.143, 9.168}。用于检索价格历史中包含某些特定价位的股票。默认容差 0.001；用户未要求放宽时不要反复放宽容差重试，严格匹配为 0 时直接如实报告。",
       parameters: {
         type: "object",
         required: ["levels"],
@@ -845,7 +845,8 @@ function toAiItem(item: {
 function collectToolItems(
   toolName: string,
   result: unknown,
-  store: Map<string, AiSearchItem>
+  store: Map<string, AiSearchItem>,
+  sawMatchTool = false
 ): void {
   if (!result || typeof result !== "object") {
     return;
@@ -853,7 +854,11 @@ function collectToolItems(
 
   const record = result as Record<string, unknown>;
 
-  if (toolName === "screen_stocks" && Array.isArray(record.items)) {
+  if (
+    toolName === "screen_stocks" &&
+    !sawMatchTool &&
+    Array.isArray(record.items)
+  ) {
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const code = typeof raw.code === "string" ? raw.code : "";
 
@@ -878,6 +883,8 @@ function collectToolItems(
   }
 
   if (toolName === "match_price_levels" && Array.isArray(record.matches)) {
+    // 价格集合匹配结果作为最终列表，替换此前筛选出的候选列表
+    store.clear();
     const months = numArg(record.months) ?? 2;
 
     for (const raw of record.matches as Array<Record<string, unknown>>) {
@@ -924,7 +931,11 @@ function collectToolItems(
     }
   }
 
-  if (toolName === "get_stock_quote" && Array.isArray(record.items)) {
+  if (
+    toolName === "get_stock_quote" &&
+    !sawMatchTool &&
+    Array.isArray(record.items)
+  ) {
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const code = typeof raw.code === "string" ? raw.code : "";
       const quote = raw.quote as Record<string, unknown> | null | undefined;
@@ -961,7 +972,7 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票检�
 1. 必须调用工具获取数据，禁止编造股票、价格或涨跌幅。
 2. “涨度/涨幅在2到3之间”按百分比理解；2个月涨跌幅用 change60dMin=2、change60dMax=3（60日涨跌幅）。
 3. 用户提到历史价格集合子集（如存在子集合 {9.143, 9.168}）时，调用 match_price_levels，把数值数组传给 levels，时间范围传给 months，默认 matchMode=all，并把涨跌幅等条件一起传入。
-4. 若候选过多或结果为空，可适度放宽/调整条件重试，并在回答中说明实际执行的条件、数据时间和结果数量。
+4. 若候选过多可缩小条件；若严格匹配结果为 0，直接如实说明未找到匹配股票，不要反复放宽容差或重复调用同一工具；如确需放宽条件，最多再试 1 次并在回答中明确说明实际执行的容差、条件、数据时间和结果数量。
 5. 最终用中文简洁回答，列出匹配股票的代码、名称、最新价、涨跌幅和匹配说明；不要给出投资建议。`;
 
 export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
@@ -977,6 +988,7 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
   ];
   const steps: AiSearchStep[] = [];
   const stockStore = new Map<string, AiSearchItem>();
+  let matchCalled = false;
 
   for (let iteration = 0; iteration < 6; iteration += 1) {
     const message = await chatCompletion(settings, messages, aiTools);
@@ -1019,7 +1031,10 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
         const execution = await executeTool(toolName, args);
         toolOutput = execution.result;
         summary = execution.summary;
-        collectToolItems(toolName, toolOutput, stockStore);
+        if (toolName === "match_price_levels") {
+          matchCalled = true;
+        }
+        collectToolItems(toolName, toolOutput, stockStore, matchCalled);
       } catch (error) {
         toolOutput = { error: aiMessage(error) };
         summary = `调用失败：${aiMessage(error)}`;
