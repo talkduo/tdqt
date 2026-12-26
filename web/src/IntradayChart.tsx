@@ -6,7 +6,6 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
-  TickMarkType,
   type HistogramData,
   type IChartApi,
   type IPriceLine,
@@ -20,12 +19,81 @@ import { api, type IntradayPoint, type Quote } from "./api";
 
 type Theme = "light" | "dark";
 
+export type IntradayMode =
+  | "minute"
+  | "five_day"
+  | "today"
+  | "yesterday"
+  | "5D"
+  | "1W"
+  | "realtime";
+
 type Props = {
   code: string;
-  days: 1 | 5;
+  mode: IntradayMode;
   theme: Theme;
   liveQuote: Quote | null;
 };
+
+type LabelInfo = {
+  date: string;
+  monthDay: string;
+  hour: string;
+  minute: string;
+  hhmm: string;
+  hhmmss: string;
+  isLast: boolean;
+};
+
+const multiDayModes: IntradayMode[] = ["five_day", "5D", "1W"];
+
+const modeTitles: Record<IntradayMode, string> = {
+  minute: "分时",
+  five_day: "五日分时",
+  today: "今日分时",
+  yesterday: "昨日分时",
+  "5D": "近5天分时",
+  "1W": "近一周分时",
+  realtime: "实时分时",
+};
+
+function filterItemsForMode(
+  items: IntradayPoint[],
+  mode: IntradayMode
+): IntradayPoint[] {
+  const dates: string[] = [];
+
+  for (const item of items) {
+    if (!dates.includes(item.date)) {
+      dates.push(item.date);
+    }
+  }
+
+  if (dates.length === 0) {
+    return [];
+  }
+
+  if (mode === "yesterday") {
+    if (dates.length < 2) {
+      return [];
+    }
+
+    const target = dates[dates.length - 2];
+    return items.filter((item) => item.date === target);
+  }
+
+  if (mode === "today" || mode === "realtime") {
+    const target = dates[dates.length - 1];
+    return items.filter((item) => item.date === target);
+  }
+
+  if (mode === "5D" || mode === "1W" || mode === "five_day") {
+    const keep = new Set(dates.slice(-5));
+    return items.filter((item) => keep.has(item.date));
+  }
+
+  return items;
+}
 
 type ChartPoint = IntradayPoint & {
   chartTime: number;
@@ -37,8 +105,9 @@ const palettes = {
     text: "#5f6368",
     grid: "#f0f0f0",
     border: "#e5e5e5",
-    crosshair: "#9aa0a6",
-    crosshairLabel: "#131722",
+    crosshair: "rgba(229, 57, 53, 0.65)",
+    crosshairLabel: "#e53935",
+    baseline: "#9aa0a6",
     up: "#e53935",
     down: "#0f9d70",
     volumeUp: "rgba(229, 57, 53, 0.35)",
@@ -51,8 +120,9 @@ const palettes = {
     text: "#a3a3a3",
     grid: "#141414",
     border: "#262626",
-    crosshair: "#737373",
-    crosshairLabel: "#e5e5e5",
+    crosshair: "rgba(239, 83, 80, 0.65)",
+    crosshairLabel: "#ef5350",
+    baseline: "#737373",
     up: "#ef5350",
     down: "#26a69a",
     volumeUp: "rgba(239, 83, 80, 0.35)",
@@ -79,18 +149,20 @@ function formatVolume(value: number): string {
 }
 
 function roundTickLabel(label: string): string {
-  const match = label.match(/^(.*?)(\d{2}):(\d{2})$/);
+  const [hourRaw, minuteRaw] = label.split(":");
+  const hour = Number(hourRaw);
+  const minute = Number(minuteRaw);
 
-  if (!match) {
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
     return label;
   }
 
-  const [, prefix, hourText, minuteText] = match;
-  const totalMinutes = Number(hourText) * 60 + Number(minuteText);
-  const rounded = Math.round(totalMinutes / 5) * 5;
-  const hour = String(Math.floor(rounded / 60) % 24).padStart(2, "0");
-  const minute = String(rounded % 60).padStart(2, "0");
-  return `${prefix}${hour}:${minute}`;
+  const totalMinutes = Math.round((hour * 60 + minute) / 5) * 5;
+  const safeMinutes = Math.min(24 * 60, totalMinutes);
+  const roundedHour = Math.floor(safeMinutes / 60) % 24;
+  const roundedMinute = safeMinutes % 60;
+
+  return `${String(roundedHour).padStart(2, "0")}:${String(roundedMinute).padStart(2, "0")}`;
 }
 
 function buildChartPoints(items: IntradayPoint[]): ChartPoint[] {
@@ -106,7 +178,7 @@ function buildChartPoints(items: IntradayPoint[]): ChartPoint[] {
   }));
 }
 
-export function IntradayChart({ code, days, theme, liveQuote }: Props) {
+export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const priceRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -115,42 +187,71 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
   const baseLineRef = useRef<IPriceLine | null>(null);
   const viewKeyRef = useRef("");
   const pointsRef = useRef<ChartPoint[]>([]);
-  const labelMapRef = useRef(new Map<number, string>());
-  const daysRef = useRef(days);
-  const [items, setItems] = useState<IntradayPoint[]>([]);
-  const [prevClose, setPrevClose] = useState<number | null>(null);
+  const labelInfoRef = useRef(new Map<number, LabelInfo>());
+  const modeRef = useRef(mode);
+  const multiTickRef = useRef<{ key: number; date: string } | null>(null);
+  const [rawItems, setRawItems] = useState<IntradayPoint[]>([]);
+  const [rawPrevClose, setRawPrevClose] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<ChartPoint | null>(null);
-  const viewKey = `${code}|${days}`;
+  const fetchDays: 1 | 5 = mode === "minute" ? 1 : 5;
+  const viewKey = `${code}|${mode}`;
 
+  const items = useMemo(
+    () => filterItemsForMode(rawItems, mode),
+    [rawItems, mode]
+  );
   const points = useMemo(() => buildChartPoints(items), [items]);
+  const prevClose = useMemo(
+    () =>
+      points.at(-1)?.prevClose ??
+      rawPrevClose ??
+      points[0]?.prevClose ??
+      null,
+    [points, rawPrevClose]
+  );
   pointsRef.current = points;
-  daysRef.current = days;
+  modeRef.current = mode;
 
-  const labelMap = useMemo(() => {
-    const map = new Map<number, string>();
-    const startDates = new Map<string, number>();
+  const quoteTimestamp = liveQuote?.timestamp ?? "";
+  const quoteMatch = quoteTimestamp.match(
+    /(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2}):(\d{2})/
+  );
+  const latestQuoteDate = quoteMatch ? quoteMatch[1] : "";
+  const latestQuoteSeconds = quoteMatch ? quoteMatch[4] : "00";
+  const lastPointDate = points.at(-1)?.date ?? "";
+  const latestSeconds =
+    mode === "realtime" && lastPointDate === latestQuoteDate
+      ? latestQuoteSeconds
+      : "00";
 
-    for (const point of points) {
+  const labelInfo = useMemo(() => {
+    const map = new Map<number, LabelInfo>();
+
+    points.forEach((point, index) => {
       const realDate = new Date(point.time * 1000);
       const hour = String(realDate.getHours()).padStart(2, "0");
       const minute = String(realDate.getMinutes()).padStart(2, "0");
       const month = String(realDate.getMonth() + 1).padStart(2, "0");
       const day = String(realDate.getDate()).padStart(2, "0");
-      const timeLabel = `${hour}:${minute}`;
-      const label =
-        days === 5 ? `${month}-${day} ${timeLabel}` : timeLabel;
-      map.set(point.chartTime, label);
+      const hhmm = `${hour}:${minute}`;
+      const isLast = index === points.length - 1;
 
-      if (!startDates.has(point.date)) {
-        startDates.set(point.date, point.chartTime);
-      }
-    }
+      map.set(point.chartTime, {
+        date: point.date,
+        monthDay: `${month}-${day}`,
+        hour,
+        minute,
+        hhmm,
+        hhmmss: `${hhmm}:${isLast ? latestSeconds : "00"}`,
+        isLast,
+      });
+    });
 
     return map;
-  }, [points, days]);
-  labelMapRef.current = labelMap;
+  }, [points, latestSeconds]);
+  labelInfoRef.current = labelInfo;
 
   useEffect(() => {
     let cancelled = false;
@@ -162,19 +263,20 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
       }
 
       api
-        .intraday(code, days)
+        .intraday(code, fetchDays)
         .then((response) => {
           if (cancelled) {
             return;
           }
 
-          setItems(response.items);
-          setPrevClose(response.prevClose);
+          setRawItems(response.items);
+          setRawPrevClose(response.prevClose);
           setError(null);
         })
         .catch((loadError: unknown) => {
           if (!cancelled && initial) {
-            setItems([]);
+            setRawItems([]);
+            setRawPrevClose(null);
             setError(
               loadError instanceof Error ? loadError.message : "分时加载失败"
             );
@@ -187,8 +289,8 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
         });
     };
 
-    setItems([]);
-    setPrevClose(null);
+    setRawItems([]);
+    setRawPrevClose(null);
     setHover(null);
     load(true);
     const timer = window.setInterval(() => {
@@ -201,7 +303,7 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [code, days]);
+  }, [code, fetchDays]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -258,30 +360,99 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
         lockVisibleTimeRangeOnResize: true,
         timeVisible: true,
         secondsVisible: false,
-        tickMarkFormatter: (time: Time, tickType: TickMarkType) => {
+        tickMarkFormatter: (time: Time) => {
           const key = typeof time === "number" ? time : Number(time);
-          const label = labelMapRef.current.get(key);
+          const currentMode = modeRef.current;
+          let info = labelInfoRef.current.get(key);
 
-          if (!label) {
+          if (!info) {
+            const currentPoints = pointsRef.current;
+
+            if (currentPoints.length === 0) {
+              return "";
+            }
+
+            const index = Math.round(
+              (key - currentPoints[0].chartTime) / 60
+            );
+
+            if (index < 0 || index >= currentPoints.length) {
+              return "";
+            }
+
+            info = labelInfoRef.current.get(
+              currentPoints[index].chartTime
+            );
+          }
+
+          if (!info) {
             return "";
           }
 
-          if (daysRef.current === 5) {
-            if (tickType === TickMarkType.DayOfMonth) {
-              return roundTickLabel(label);
+          if (multiDayModes.includes(currentMode)) {
+            const last = multiTickRef.current;
+
+            if (!last || key <= last.key) {
+              multiTickRef.current = { key, date: info.date };
+              return info.monthDay;
             }
 
-            return roundTickLabel(label.slice(-5));
+            if (last.date === info.date) {
+              last.key = key;
+              return "";
+            }
+
+            multiTickRef.current = { key, date: info.date };
+            return info.monthDay;
           }
 
-          return roundTickLabel(label);
+          const roundedLabel = roundTickLabel(info.hhmm);
+
+          if (
+            currentMode === "today" ||
+            currentMode === "yesterday" ||
+            currentMode === "minute"
+          ) {
+            // 今天/昨天/分时按小时显示刻度
+            return roundedLabel.endsWith(":00") ? roundedLabel : "";
+          }
+
+          // 实时按分钟显示刻度
+          return roundedLabel;
         },
       },
       localization: {
         locale: "zh-CN",
         timeFormatter: (time: Time) => {
           const key = typeof time === "number" ? time : Number(time);
-          return labelMapRef.current.get(key) ?? "";
+          const currentPoints = pointsRef.current;
+          let info = labelInfoRef.current.get(key);
+
+          if (!info && currentPoints.length > 0) {
+            const index = Math.round(
+              (key - currentPoints[0].chartTime) / 60
+            );
+
+            if (index >= 0 && index < currentPoints.length) {
+              info = labelInfoRef.current.get(
+                currentPoints[index].chartTime
+              );
+            }
+          }
+
+          if (!info) {
+            return "";
+          }
+
+          if (multiDayModes.includes(modeRef.current)) {
+            return `${info.monthDay} ${info.hhmm}`;
+          }
+
+          if (modeRef.current === "realtime" && info.isLast) {
+            return info.hhmmss;
+          }
+
+          return info.hhmm;
         },
       },
       handleScroll: {
@@ -337,6 +508,8 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
     panes[0]?.setStretchFactor(3.2);
     panes[1]?.setStretchFactor(1);
 
+    multiTickRef.current = null;
+    viewKeyRef.current = "";
     chartRef.current = chart;
     priceRef.current = priceSeries;
     avgRef.current = avgSeries;
@@ -368,7 +541,7 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
       volumeRef.current = null;
       baseLineRef.current = null;
     };
-  }, [theme]);
+  }, [theme, mode]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -430,7 +603,7 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
     if (prevClose !== null && prevClose > 0) {
       baseLineRef.current = priceSeries.createPriceLine({
         price: prevClose,
-        color: palette.crosshair,
+        color: palette.baseline,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -453,7 +626,19 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
   useEffect(() => {
     const priceSeries = priceRef.current;
 
-    if (!priceSeries || points.length === 0 || !liveQuote) {
+    if (!priceSeries || points.length === 0 || !liveQuote || mode === "yesterday") {
+      return;
+    }
+
+    const last = points[points.length - 1];
+
+    if (
+      latestQuoteDate &&
+      last.date !== latestQuoteDate &&
+      mode !== "minute" &&
+      mode !== "today" &&
+      mode !== "realtime"
+    ) {
       return;
     }
 
@@ -461,19 +646,28 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
       priceLineColor:
         liveQuote.percent >= 0 ? palettes[theme].up : palettes[theme].down,
     });
-    const last = points[points.length - 1];
     priceSeries.update({
       time: last.chartTime as Time,
       value: liveQuote.now,
     });
-  }, [liveQuote, points, theme]);
+  }, [liveQuote, points, theme, mode, latestQuoteDate]);
 
   const baseline =
     points.at(-1)?.prevClose ?? prevClose ?? points.at(-1)?.price ?? null;
   const latestPoint = points.at(-1) ?? null;
   const active = hover ?? latestPoint;
   const activePrice =
-    !hover && liveQuote && latestPoint ? liveQuote.now : active?.price;
+    !hover && liveQuote && latestPoint && mode !== "yesterday"
+      ? liveQuote.now
+      : active?.price;
+  const activeInfo = active ? labelInfo.get(active.chartTime) ?? null : null;
+  const activeTimeText = activeInfo
+    ? multiDayModes.includes(mode)
+      ? `${activeInfo.monthDay} ${activeInfo.hhmm}`
+      : mode === "realtime" && activeInfo.isLast
+        ? activeInfo.hhmmss
+        : activeInfo.hhmm
+    : "--";
   const precision = (activePrice ?? 10) < 10 ? 3 : 2;
   const change =
     activePrice !== undefined && activePrice !== null && baseline
@@ -486,13 +680,11 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
     <div className="candle-wrap intraday-wrap">
       <div className="candle-legend">
         <div className="legend-row">
-          <span className="legend-date">
-            {days === 5 ? "五日分时" : "分时"}
-          </span>
+          <span className="legend-date">{modeTitles[mode]}</span>
           {active && activePrice !== undefined && activePrice !== null ? (
             <>
               <span>
-                时间 <b>{labelMap.get(active.chartTime) ?? "--"}</b>
+                时间 <b>{activeTimeText}</b>
               </span>
               <span>
                 价 <b>{activePrice.toFixed(precision)}</b>
@@ -528,7 +720,7 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
               </span>
             </>
           ) : (
-            <span className="legend-empty">分时走势</span>
+            <span className="legend-empty">{modeTitles[mode]}走势</span>
           )}
         </div>
       </div>
@@ -543,7 +735,9 @@ export function IntradayChart({ code, days, theme, liveQuote }: Props) {
         )}
 
         {!loading && !error && points.length === 0 && (
-          <div className="chart-overlay">暂无分时数据</div>
+          <div className="chart-overlay">
+            {mode === "yesterday" ? "暂无昨日分时数据" : "暂无分时数据"}
+          </div>
         )}
       </div>
     </div>

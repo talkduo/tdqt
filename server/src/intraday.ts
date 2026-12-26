@@ -112,10 +112,19 @@ function expandDay(
     const amount = Math.max(0, line.cumulativeAmount - previousAmount);
     previousVolume = line.cumulativeVolume;
     previousAmount = line.cumulativeAmount;
-    const avgPrice =
+    const rawAvg =
       line.cumulativeVolume > 0 && line.cumulativeAmount > 0
         ? line.cumulativeAmount / line.cumulativeVolume
         : line.price;
+    const lotsAvg =
+      line.cumulativeVolume > 0 && line.cumulativeAmount > 0
+        ? line.cumulativeAmount / (line.cumulativeVolume * 100)
+        : line.price;
+    // A股成交量单位为手（100股），成交额为元；港美股单位不同，取更接近当前价的结果
+    const avgPrice =
+      Math.abs(rawAvg - line.price) <= Math.abs(lotsAvg - line.price)
+        ? rawAvg
+        : lotsAvg;
 
     points.push({
       time: Math.floor(epochMs / 1000),

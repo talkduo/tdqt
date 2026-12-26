@@ -18,7 +18,8 @@ import { SettingsPage } from "./SettingsPage";
 
 type Period = "minute" | "five_day" | "day" | "week" | "month";
 type KlinePeriod = Exclude<Period, "minute" | "five_day">;
-type RangeKey = "realtime" | "1M" | "3M" | "6M" | "1Y" | "custom";
+type IntradayRange = "realtime" | "today" | "yesterday" | "5D" | "1W";
+type RangeKey = IntradayRange | "1M" | "3M" | "6M" | "1Y" | "custom";
 type Theme = "light" | "dark";
 type StreamState = "connecting" | "live" | "reconnecting";
 type View = "market" | "search" | "settings";
@@ -39,6 +40,10 @@ function isKlinePeriod(value: Period): value is KlinePeriod {
 
 const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "realtime", label: "实时" },
+  { value: "today", label: "今天" },
+  { value: "yesterday", label: "昨天" },
+  { value: "5D", label: "近5天" },
+  { value: "1W", label: "近一周" },
   { value: "1M", label: "近1月" },
   { value: "3M", label: "近3月" },
   { value: "6M", label: "近6月" },
@@ -46,7 +51,19 @@ const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "custom", label: "自定义" },
 ];
 
-const rangeMonths: Record<Exclude<RangeKey, "custom" | "realtime">, number> = {
+const intradayRangeKeys: IntradayRange[] = [
+  "realtime",
+  "today",
+  "yesterday",
+  "5D",
+  "1W",
+];
+
+function isIntradayRange(value: RangeKey): value is IntradayRange {
+  return intradayRangeKeys.includes(value as IntradayRange);
+}
+
+const rangeMonths: Record<Exclude<RangeKey, "custom" | IntradayRange>, number> = {
   "1M": 1,
   "3M": 3,
   "6M": 6,
@@ -60,7 +77,7 @@ function toDateInput(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function quickRange(key: Exclude<RangeKey, "custom" | "realtime">): {
+function quickRange(key: Exclude<RangeKey, "custom" | IntradayRange>): {
   from: string;
   to: string;
 } {
@@ -911,11 +928,11 @@ export default function App() {
   const currentRange =
     rangeKey === "custom"
       ? customApplied
-      : rangeKey === "realtime"
+      : isIntradayRange(rangeKey)
         ? quickRange("3M")
         : quickRange(rangeKey);
-  const rangeStart = rangeKey === "realtime" ? null : currentRange.from;
-  const rangeEnd = rangeKey === "realtime" ? null : currentRange.to;
+  const rangeStart = isIntradayRange(rangeKey) ? null : currentRange.from;
+  const rangeEnd = isIntradayRange(rangeKey) ? null : currentRange.to;
   const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
   const selectedAlerts = alerts.filter((rule) => rule.code === selectedCode);
   const alertCodes = new Set(
@@ -1259,32 +1276,44 @@ export default function App() {
                     key={option.value}
                     type="button"
                     className={period === option.value ? "active" : undefined}
-                    onClick={() => setPeriod(option.value)}
+                    onClick={() => {
+                      setPeriod(option.value);
+
+                      if (option.value === "minute") {
+                        setRangeKey("realtime");
+                      } else if (option.value === "five_day") {
+                        setRangeKey("5D");
+                      } else if (isIntradayRange(rangeKey)) {
+                        setRangeKey("3M");
+                      }
+                    }}
                   >
                     {option.label}
                   </button>
                 ))}
               </div>
 
-              {isKlinePeriod(period) && (
-                <div className="segmented" role="group" aria-label="时间范围">
-                  {rangeOptions.map((option) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      className={
-                        rangeKey === option.value ? "active" : undefined
+              <div className="segmented" role="group" aria-label="时间范围">
+                {rangeOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={
+                      rangeKey === option.value ? "active" : undefined
+                    }
+                    onClick={() => {
+                      setRangeKey(option.value);
+                      setKlinesError(null);
+
+                      if (!isIntradayRange(option.value) && !isKlinePeriod(period)) {
+                        setPeriod("day");
                       }
-                      onClick={() => {
-                        setRangeKey(option.value);
-                        setKlinesError(null);
-                      }}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
 
               {selectedItem && (
                 <button
@@ -1296,7 +1325,9 @@ export default function App() {
                 </button>
               )}
 
-              {isKlinePeriod(period) && rangeKey === "custom" && (
+              {isKlinePeriod(period) &&
+                !isIntradayRange(rangeKey) &&
+                rangeKey === "custom" && (
                 <div className="custom-range">
                   <input
                     type="date"
@@ -1445,7 +1476,7 @@ export default function App() {
           >
             <div className="chart-main">
               {selectedItem ? (
-                isKlinePeriod(period) ? (
+                isKlinePeriod(period) && !isIntradayRange(rangeKey) ? (
                   <CandleChart
                     data={klines}
                     loading={klinesLoading}
@@ -1456,12 +1487,18 @@ export default function App() {
                     liveQuote={klineCode === selectedCode ? liveQuote : null}
                     rangeStart={rangeStart}
                     rangeEnd={rangeEnd}
-                    realtime={rangeKey === "realtime"}
+                    realtime={false}
                   />
                 ) : (
                   <IntradayChart
                     code={selectedItem.code}
-                    days={period === "five_day" ? 5 : 1}
+                    mode={
+                      isIntradayRange(rangeKey)
+                        ? rangeKey
+                        : period === "five_day"
+                          ? "five_day"
+                          : "minute"
+                    }
                     theme={theme}
                     liveQuote={liveQuote}
                   />

@@ -2,10 +2,24 @@ import { useEffect, useState } from "react";
 
 import { api, type AiSearchItem, type Kline } from "./api";
 import { CandleChart } from "./CandleChart";
+import { IntradayChart, type IntradayMode } from "./IntradayChart";
 
 type Theme = "light" | "dark";
 type KlinePeriod = "day" | "week" | "month";
-type RangeKey = "realtime" | "1M" | "3M" | "6M" | "1Y";
+type IntradayRange = "realtime" | "today" | "yesterday" | "5D" | "1W";
+type RangeKey = IntradayRange | "1M" | "3M" | "6M" | "1Y";
+
+const intradayRangeKeys: IntradayRange[] = [
+  "realtime",
+  "today",
+  "yesterday",
+  "5D",
+  "1W",
+];
+
+function isIntradayRange(value: RangeKey): value is IntradayRange {
+  return intradayRangeKeys.includes(value as IntradayRange);
+}
 
 type Props = {
   item: AiSearchItem;
@@ -25,13 +39,17 @@ const periodOptions: Array<{ value: KlinePeriod; label: string }> = [
 
 const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "realtime", label: "实时" },
+  { value: "today", label: "今天" },
+  { value: "yesterday", label: "昨天" },
+  { value: "5D", label: "近5天" },
+  { value: "1W", label: "近一周" },
   { value: "1M", label: "近1月" },
   { value: "3M", label: "近3月" },
   { value: "6M", label: "近6月" },
   { value: "1Y", label: "近1年" },
 ];
 
-const rangeMonths: Record<Exclude<RangeKey, "realtime">, number> = {
+const rangeMonths: Record<Exclude<RangeKey, IntradayRange>, number> = {
   "1M": 1,
   "3M": 3,
   "6M": 6,
@@ -45,7 +63,7 @@ function toDateInput(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function quickRange(key: Exclude<RangeKey, "realtime">): {
+function quickRange(key: Exclude<RangeKey, IntradayRange>): {
   from: string;
   to: string;
 } {
@@ -93,11 +111,19 @@ export function SearchKlinePanel({
 }: Props) {
   const [period, setPeriod] = useState<KlinePeriod>("day");
   const [rangeKey, setRangeKey] = useState<RangeKey>("3M");
+  const intradayMode = isIntradayRange(rangeKey) ? rangeKey : null;
   const [rows, setRows] = useState<Kline[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (intradayMode) {
+      setRows([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
     let cancelled = false;
     setRows([]);
     setLoading(true);
@@ -127,12 +153,12 @@ export function SearchKlinePanel({
     return () => {
       cancelled = true;
     };
-  }, [item.code, period]);
+  }, [item.code, period, intradayMode]);
 
   const index = items.findIndex((entry) => entry.code === item.code);
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "日K";
-  const quick = rangeKey === "realtime" ? null : quickRange(rangeKey);
+  const quick = isIntradayRange(rangeKey) ? null : quickRange(rangeKey);
   const direction =
     item.percent === null || !Number.isFinite(item.percent) || item.percent === 0
       ? "flat"
@@ -226,18 +252,27 @@ export function SearchKlinePanel({
       </div>
 
       <div className="search-kline-body">
-        <CandleChart
-          data={rows}
-          loading={loading}
-          error={error}
-          periodLabel={periodLabel}
-          theme={theme}
-          viewKey={`search|${item.code}|${period}|${rangeKey}`}
-          liveQuote={null}
-          rangeStart={quick?.from ?? null}
-          rangeEnd={quick?.to ?? null}
-          realtime={rangeKey === "realtime"}
-        />
+        {intradayMode ? (
+          <IntradayChart
+            code={item.code}
+            mode={intradayMode as IntradayMode}
+            theme={theme}
+            liveQuote={null}
+          />
+        ) : (
+          <CandleChart
+            data={rows}
+            loading={loading}
+            error={error}
+            periodLabel={periodLabel}
+            theme={theme}
+            viewKey={`search|${item.code}|${period}|${rangeKey}`}
+            liveQuote={null}
+            rangeStart={quick?.from ?? null}
+            rangeEnd={quick?.to ?? null}
+            realtime={false}
+          />
+        )}
       </div>
     </div>
   );
