@@ -73,6 +73,7 @@ const chartPalettes = {
     separatorHover: "rgba(0, 0, 0, 0.06)",
     up: "#e53935",
     down: "#0f9d70",
+    line: "#111111",
     volumeUp: "rgba(229, 57, 53, 0.35)",
     volumeDown: "rgba(15, 157, 112, 0.35)",
   },
@@ -87,6 +88,7 @@ const chartPalettes = {
     separatorHover: "rgba(255, 255, 255, 0.08)",
     up: "#ef5350",
     down: "#26a69a",
+    line: "#f2f2f2",
     volumeUp: "rgba(239, 83, 80, 0.35)",
     volumeDown: "rgba(38, 166, 154, 0.35)",
   },
@@ -130,26 +132,7 @@ function formatTickMark(time: Time, tickMarkType: TickMarkType): string {
 }
 
 const defaultBarSpacing = 8;
-const minPreferredSpacing = 1.6;
-const maxPreferredSpacing = 12;
-
-function resolveBarSpacing(chart: IChartApi, plotWidth: number): number {
-  const visibleRange = chart.timeScale().getVisibleLogicalRange();
-
-  if (visibleRange && visibleRange.to > visibleRange.from) {
-    const spacing = plotWidth / (visibleRange.to - visibleRange.from);
-
-    if (
-      Number.isFinite(spacing) &&
-      spacing >= minPreferredSpacing &&
-      spacing <= maxPreferredSpacing
-    ) {
-      return spacing;
-    }
-  }
-
-  return defaultBarSpacing;
-}
+const maxRangeBarSpacing = 24;
 
 function applyVisibleRange(
   chart: IChartApi,
@@ -164,14 +147,13 @@ function applyVisibleRange(
 
   const timeScale = chart.timeScale();
   const plotWidth = Math.max(120, timeScale.width() || 800);
-  const spacing = resolveBarSpacing(chart, plotWidth);
-  const targetBars = Math.max(12, Math.floor(plotWidth / spacing));
 
   if (realtime) {
+    // 实时模式使用折线图，固定约 8px 一根的密度，避免数据少时被放大
+    const lineBars = Math.max(24, Math.floor(plotWidth / defaultBarSpacing));
     const lastIndex = rows.length - 1;
-    // 固定蜡烛像素宽度；历史不足时左侧留空，避免少数 K 线被放大铺满
     timeScale.setVisibleLogicalRange({
-      from: lastIndex - targetBars + 1,
+      from: lastIndex - lineBars + 1,
       to: lastIndex + 1,
     });
     return;
@@ -199,18 +181,31 @@ function applyVisibleRange(
     }
 
     const rangeBars = last - first + 1;
+    const spanDays = Math.max(
+      1,
+      Math.round(
+        (Date.parse(`${rangeEnd}T00:00:00`) -
+          Date.parse(`${rangeStart}T00:00:00`)) /
+          86400000
+      )
+    );
+    // 同一区间在不同周期下使用相同的目标根数，确保切换日/周/月K时蜡烛宽度一致；
+    // 同时限制最大蜡烛宽度不超过 24px，并让近1月/3月/6月/1年各档位产生明显缩放差异
+    const minBarsByWidth = Math.max(
+      12,
+      Math.ceil(plotWidth / maxRangeBarSpacing)
+    );
+    const rangeFactor =
+      spanDays <= 45 ? 1 : spanDays <= 120 ? 1.5 : spanDays <= 220 ? 3 : 6;
+    const targetBars = Math.max(
+      rangeBars,
+      Math.round(minBarsByWidth * rangeFactor)
+    );
 
-    if (rangeBars > targetBars) {
-      // 所选区间内 K 线超过当前可视容量时完整展示该区间
-      timeScale.setVisibleLogicalRange({ from: first, to: last + 1 });
-    } else {
-      // 区间 K 线偏少时向左补充历史，保持与切换前一致的蜡烛宽度
-      timeScale.setVisibleLogicalRange({
-        from: last - targetBars + 1,
-        to: last + 1,
-      });
-    }
-
+    timeScale.setVisibleLogicalRange({
+      from: last - targetBars + 1,
+      to: last + 1,
+    });
     return;
   }
 
@@ -284,6 +279,7 @@ export function CandleChart({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const lineRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const maRef = useRef<Array<ISeriesApi<"Line">>>([]);
   const viewKeyRef = useRef("");
@@ -460,6 +456,16 @@ export function CandleChart({
       priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
 
+    const lineSeries = chart.addSeries(LineSeries, {
+      color: palette.line,
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: true,
+      crosshairMarkerRadius: 3,
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    });
+
     const volumeSeries = chart.addSeries(
       HistogramSeries,
       {
@@ -494,6 +500,7 @@ export function CandleChart({
 
     chartRef.current = chart;
     candleRef.current = candleSeries;
+    lineRef.current = lineSeries;
     volumeRef.current = volumeSeries;
     maRef.current = maSeries;
     viewKeyRef.current = "";
@@ -508,8 +515,11 @@ export function CandleChart({
       const point = param.seriesData.get(candleSeries) as
         | CandlestickData<Time>
         | undefined;
+      const linePoint = param.seriesData.get(lineSeries) as
+        | LineData<Time>
+        | undefined;
 
-      if (!point) {
+      if (!point && !linePoint) {
         setHover(null);
         return;
       }
@@ -527,19 +537,43 @@ export function CandleChart({
         return;
       }
 
-      const base = point.open;
-      const change = point.close - base;
+      if (point) {
+        const base = point.open;
+        const change = point.close - base;
 
-      setHover({
-        date,
-        open: point.open,
-        high: point.high,
-        low: point.low,
-        close: point.close,
-        volume: undefined,
-        change,
-        changePercent: base ? (change / base) * 100 : 0,
-      });
+        setHover({
+          date,
+          open: point.open,
+          high: point.high,
+          low: point.low,
+          close: point.close,
+          volume: undefined,
+          change,
+          changePercent: base ? (change / base) * 100 : 0,
+        });
+        return;
+      }
+
+      if (linePoint) {
+        const close = linePoint.value;
+        const previousClose =
+          index !== undefined && index > 0
+            ? rowsRef.current[index - 1].close
+            : undefined;
+        const base = previousClose ?? close;
+        const change = close - base;
+
+        setHover({
+          date,
+          open: base,
+          high: close,
+          low: close,
+          close,
+          volume: undefined,
+          change,
+          changePercent: base ? (change / base) * 100 : 0,
+        });
+      }
     };
 
     chart.subscribeCrosshairMove(handleCrosshairMove);
@@ -549,6 +583,7 @@ export function CandleChart({
       chart.remove();
       chartRef.current = null;
       candleRef.current = null;
+      lineRef.current = null;
       volumeRef.current = null;
       maRef.current = [];
     };
@@ -557,10 +592,17 @@ export function CandleChart({
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleRef.current;
+    const lineSeries = lineRef.current;
     const volumeSeries = volumeRef.current;
     const maSeries = maRef.current;
 
-    if (!chart || !candleSeries || !volumeSeries || !maSeries.length) {
+    if (
+      !chart ||
+      !candleSeries ||
+      !lineSeries ||
+      !volumeSeries ||
+      !maSeries.length
+    ) {
       return;
     }
 
@@ -576,6 +618,18 @@ export function CandleChart({
     const previousRowCount = lastRowCountRef.current;
     const previousVisibleRange = chart.timeScale().getVisibleLogicalRange();
 
+    if (rows.length === 0) {
+      candleSeries.setData([]);
+      lineSeries.setData([]);
+      volumeSeries.setData([]);
+      maSeries.forEach((series) => series.setData([]));
+      viewKeyRef.current = "";
+      lastRowCountRef.current = 0;
+      setHover(null);
+      setLivePatch(null);
+      return;
+    }
+
     if (rows.length > 0) {
       const lastRow = rows[rows.length - 1];
       const lastClose = lastRow.close;
@@ -586,14 +640,36 @@ export function CandleChart({
         minMove: precision === 3 ? 0.001 : 0.01,
       };
 
+      const priceLineColor =
+        lastRow.close >= lastRow.open ? palette.up : palette.down;
+
       candleSeries.applyOptions({
         priceFormat,
-        priceLineColor: lastRow.close >= lastRow.open ? palette.up : palette.down,
+        priceLineColor,
+        lastValueVisible: !realtime,
+        priceLineVisible: !realtime,
+      });
+      lineSeries.applyOptions({
+        priceFormat,
+        priceLineColor,
+        lastValueVisible: realtime,
+        priceLineVisible: realtime,
       });
       maSeries.forEach((series) => series.applyOptions({ priceFormat }));
     }
 
-    candleSeries.setData(candleData);
+    if (realtime) {
+      candleSeries.setData([]);
+      lineSeries.setData(
+        rows.map((row) => ({
+          time: row.date as Time,
+          value: row.close,
+        }))
+      );
+    } else {
+      lineSeries.setData([]);
+      candleSeries.setData(candleData);
+    }
 
     const volumeData: HistogramData<Time>[] = rows.map((row) => ({
       time: row.date as Time,
@@ -621,9 +697,9 @@ export function CandleChart({
         10,
         previousVisibleRange.to - previousVisibleRange.from
       );
-      const rightEdge = rows.length - 1 + 2;
+      const rightEdge = rows.length;
       chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, rightEdge - widthBars),
+        from: rightEdge - widthBars,
         to: rightEdge,
       });
     }
@@ -635,8 +711,9 @@ export function CandleChart({
 
   useEffect(() => {
     const candleSeries = candleRef.current;
+    const lineSeries = lineRef.current;
 
-    if (!candleSeries || rows.length === 0 || !liveQuote) {
+    if (!candleSeries || !lineSeries || rows.length === 0 || !liveQuote) {
       setLivePatch((previous) => (previous === null ? previous : null));
       return;
     }
@@ -661,19 +738,27 @@ export function CandleChart({
         : last.low
     );
 
-    candleSeries.applyOptions({
-      priceLineColor:
-        liveQuote.percent >= 0
-          ? chartPalettes[theme].up
-          : chartPalettes[theme].down,
-    });
-    candleSeries.update({
-      time: last.date as Time,
-      open: last.open,
-      high,
-      low,
-      close,
-    });
+    const livePriceLineColor =
+      liveQuote.percent >= 0
+        ? chartPalettes[theme].up
+        : chartPalettes[theme].down;
+
+    if (realtime) {
+      lineSeries.applyOptions({ priceLineColor: livePriceLineColor });
+      lineSeries.update({
+        time: last.date as Time,
+        value: close,
+      });
+    } else {
+      candleSeries.applyOptions({ priceLineColor: livePriceLineColor });
+      candleSeries.update({
+        time: last.date as Time,
+        open: last.open,
+        high,
+        low,
+        close,
+      });
+    }
 
     const maSeries = maRef.current;
 
@@ -711,7 +796,7 @@ export function CandleChart({
         previousClose
       )
     );
-  }, [liveQuote, rows, theme]);
+  }, [liveQuote, rows, theme, realtime]);
 
   const latestRow = rows.length > 0 ? rows[rows.length - 1] : null;
   const latestLegend = latestRow
@@ -810,7 +895,10 @@ export function CandleChart({
           </>
         ) : (
           <div className="legend-row">
-            <span className="legend-empty">{periodLabel}蜡烛图</span>
+            <span className="legend-empty">
+              {periodLabel}
+              {realtime ? "实时折线" : "蜡烛图"}
+            </span>
           </div>
         )}
       </div>

@@ -88,7 +88,7 @@ export function SearchKlinePanel({
   onClose,
 }: Props) {
   const [period, setPeriod] = useState<KlinePeriod>("day");
-  const [rangeKey, setRangeKey] = useState<RangeKey>("realtime");
+  const [rangeKey, setRangeKey] = useState<RangeKey>("3M");
   const [rows, setRows] = useState<Kline[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
