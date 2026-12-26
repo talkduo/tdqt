@@ -10,6 +10,7 @@ import {
   type WatchItem,
 } from "./api";
 import { CandleChart } from "./CandleChart";
+import { ChartChat } from "./ChartChat";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 
@@ -131,6 +132,11 @@ function getInitialTheme(): Theme {
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [view, setView] = useState<View>("market");
+  const [chartMenu, setChartMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
   const [items, setItems] = useState<WatchItem[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -222,6 +228,26 @@ export default function App() {
       void loadAlertState();
     }
   }, [view, loadAlertState]);
+
+  useEffect(() => {
+    if (!chartMenu) {
+      return;
+    }
+
+    const closeMenu = () => setChartMenu(null);
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setChartMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", closeMenu);
+    window.addEventListener("keydown", handleKey);
+
+    return () => {
+      window.removeEventListener("mousedown", closeMenu);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [chartMenu]);
 
   const selectedCodeRef = useRef(selectedCode);
   selectedCodeRef.current = selectedCode;
@@ -998,7 +1024,20 @@ export default function App() {
             </div>
           )}
 
-          <div className="chart-body">
+          <div
+            className="chart-body"
+            onContextMenu={(event) => {
+              if (!selectedItem) {
+                return;
+              }
+
+              event.preventDefault();
+              setChartMenu({
+                x: Math.min(event.clientX, window.innerWidth - 180),
+                y: Math.min(event.clientY, window.innerHeight - 52),
+              });
+            }}
+          >
             {selectedItem ? (
               <CandleChart
                 data={klines}
@@ -1019,6 +1058,37 @@ export default function App() {
           </div>
         </section>
       </main>
+      )}
+
+      {chartMenu && selectedItem && (
+        <div
+          className="chart-menu"
+          style={{ left: chartMenu.x, top: chartMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setChartMenu(null);
+              setChatOpen(true);
+            }}
+          >
+            询问 AI 分析
+          </button>
+        </div>
+      )}
+
+      {view === "market" && chatOpen && selectedItem && (
+        <ChartChat
+          context={{
+            code: selectedItem.code,
+            name: selectedItem.name || selectedItem.code,
+            period,
+            from: currentRange.from,
+            to: currentRange.to,
+          }}
+          onClose={() => setChatOpen(false)}
+        />
       )}
     </div>
   );

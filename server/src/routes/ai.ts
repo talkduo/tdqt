@@ -4,10 +4,17 @@ import {
   getAiSettings,
   isAiConfigured,
   runAiSearch,
+  runChartChat,
   saveAiSettings,
   testAiConnection,
+  type ChartChatTurn,
 } from "../ai";
-import { StockInputError } from "../stocks";
+import {
+  normalizeStockCode,
+  StockInputError,
+  type KlineAdjust,
+  type KlinePeriod,
+} from "../stocks";
 
 type AiSettingsBody = {
   baseUrl?: unknown;
@@ -111,4 +118,99 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       return runAiSearch(queryText);
     }
   );
+
+  app.post<{
+    Body: {
+      code?: unknown;
+      name?: unknown;
+      period?: unknown;
+      adjust?: unknown;
+      from?: unknown;
+      to?: unknown;
+      messages?: unknown;
+    };
+  }>("/api/ai/chart-chat", async (request) => {
+    const body = request.body ?? {};
+    const code = normalizeStockCode(
+      typeof body.code === "string" ? body.code : ""
+    );
+    const periodRaw = typeof body.period === "string" ? body.period : "day";
+    const period: KlinePeriod =
+      periodRaw === "week" || periodRaw === "month" ? periodRaw : "day";
+    const adjustRaw = typeof body.adjust === "string" ? body.adjust : "none";
+    const adjust: KlineAdjust =
+      adjustRaw === "qfq" || adjustRaw === "hfq" ? adjustRaw : "none";
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    const parseDate = (value: unknown, label: string): string | undefined => {
+      if (value === undefined || value === null || value === "") {
+        return undefined;
+      }
+
+      if (
+        typeof value !== "string" ||
+        !datePattern.test(value) ||
+        Number.isNaN(Date.parse(`${value}T00:00:00Z`))
+      ) {
+        throw new StockInputError(`${label}格式不正确，应为 YYYY-MM-DD`);
+      }
+
+      return value;
+    };
+    const from = parseDate(body.from, "开始日期");
+    const to = parseDate(body.to, "结束日期");
+
+    if (from && to && from > to) {
+      throw new StockInputError("开始日期不能晚于结束日期");
+    }
+
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const turns: ChartChatTurn[] = [];
+
+    for (const item of rawMessages) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+
+      const record = item as { role?: unknown; content?: unknown };
+      const role = record.role === "assistant" ? "assistant" : "user";
+      const content =
+        typeof record.content === "string" ? record.content.trim() : "";
+
+      if (!content) {
+        continue;
+      }
+
+      if (content.length > 6000) {
+        throw new StockInputError("单条消息内容过长，请控制在 6000 字以内");
+      }
+
+      turns.push({ role, content });
+    }
+
+    const trimmedTurns = turns.slice(-12);
+
+    if (
+      trimmedTurns.length === 0 ||
+      trimmedTurns[trimmedTurns.length - 1].role !== "user"
+    ) {
+      throw new StockInputError("请输入要询问 AI 的问题");
+    }
+
+    const result = await runChartChat(
+      {
+        code,
+        name:
+          typeof body.name === "string" && body.name.trim()
+            ? body.name.trim()
+            : undefined,
+        period,
+        adjust,
+        from,
+        to,
+      },
+      trimmedTurns
+    );
+
+    return result;
+  });
 }

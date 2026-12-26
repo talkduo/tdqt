@@ -1120,3 +1120,172 @@ button:disabled {
 .flat {
   color: var(--muted);
 }
+
+/* 图表右键菜单与 AI 分析聊天 */
+.chart-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 156px;
+  padding: 4px 0;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+}
+
+.chart-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--text);
+  text-align: left;
+  background: none;
+  border: none;
+}
+
+.chart-menu button:hover {
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.chart-chat {
+  position: fixed;
+  top: 40px;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  width: 390px;
+  max-width: 100vw;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--border-strong);
+}
+
+.chat-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-head h3 {
+  margin: 0 0 3px;
+  font-size: 13px;
+}
+
+.chat-context {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.chat-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.chat-empty {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+.chat-tips {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.chat-suggestion {
+  color: var(--text-soft);
+  text-align: left;
+  line-height: 1.5;
+  border-bottom: 1px dotted var(--border-strong);
+  padding-bottom: 1px;
+}
+
+.chat-suggestion:hover {
+  color: var(--text);
+}
+
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.chat-role {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.chat-msg.user .chat-content {
+  padding-left: 8px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text);
+}
+
+.chat-msg.assistant .chat-content {
+  white-space: pre-wrap;
+  color: var(--text-soft);
+}
+
+.chat-steps {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.chat-loading {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chat-input-area {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.chat-input {
+  width: 100%;
+  min-height: 60px;
+  padding: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  outline: none;
+  resize: vertical;
+}
+
+.chat-input:focus {
+  border-color: var(--text);
+}
+
+.chat-input::placeholder {
+  color: var(--faint);
+}
+
+.chat-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}

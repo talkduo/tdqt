@@ -124,6 +124,26 @@ export type AiSearchResult = {
   steps: AiSearchStep[];
 };
 
+export type ChartChatTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type ChartChatInput = {
+  code: string;
+  name?: string;
+  period: "day" | "week" | "month";
+  adjust?: "none" | "qfq" | "hfq";
+  from?: string;
+  to?: string;
+  messages: ChartChatTurn[];
+};
+
+export type ChartChatResult = {
+  answer: string;
+  steps: AiSearchStep[];
+};
+
 export type KlineResult = {
   code: string;
   period: string;
@@ -272,6 +292,14 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query }),
+    });
+  },
+
+  chartChat(input: ChartChatInput): Promise<ChartChatResult> {
+    return request("/api/ai/chart-chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
     });
   },
 };

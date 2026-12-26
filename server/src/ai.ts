@@ -1,4 +1,5 @@
 import { query } from "./db";
+import { getCachedKlines } from "./klines";
 import {
   screenStocks,
   type ScreenFilters,
@@ -10,6 +11,7 @@ import {
   normalizeStockCode,
   StockInputError,
   StockUpstreamError,
+  type KlineAdjust,
   type KlinePeriod,
 } from "./stocks";
 
@@ -37,6 +39,25 @@ export type AiSearchStep = {
 export type AiSearchResult = {
   answer: string;
   items: AiSearchItem[];
+  steps: AiSearchStep[];
+};
+
+export type ChartChatContext = {
+  code: string;
+  name?: string;
+  period: KlinePeriod;
+  adjust: KlineAdjust;
+  from?: string;
+  to?: string;
+};
+
+export type ChartChatTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type ChartChatResult = {
+  answer: string;
   steps: AiSearchStep[];
 };
 
@@ -476,7 +497,7 @@ export const aiTools: ToolDefinition[] = [
     type: "function",
     function: {
       name: "get_stock_klines",
-      description: "获取单只股票的日/周/月 K 线数据（前复权），最多返回最近 120 条。",
+      description: "获取任意一只股票的日/周/月 K 线数据，最多返回最近 120 条，可用于跨股票、跨周期对比分析。",
       parameters: {
         type: "object",
         required: ["code"],
@@ -487,11 +508,55 @@ export const aiTools: ToolDefinition[] = [
             enum: ["day", "week", "month"],
             description: "K线周期，默认 day",
           },
+          adjust: {
+            type: "string",
+            enum: ["none", "qfq", "hfq"],
+            description: "复权方式：none 不复权（与当前图表默认一致）、qfq 前复权、hfq 后复权，默认 none",
+          },
           count: {
             type: "integer",
             description: "返回最近多少条，默认 60，最大 120",
           },
         },
+      },
+    },
+  },
+];
+
+const chartExtraTools: ToolDefinition[] = [
+  {
+    type: "function",
+    function: {
+      name: "get_chart_klines",
+      description:
+        "获取当前蜡烛图（当前股票、周期、复权方式、当前图表区间）内的 K 线明细，含 MA5/MA10/MA20/MA60。可按日期区间取数或分页获取更早/更晚的数据，用于分析当前图表任意时间段。",
+      parameters: {
+        type: "object",
+        properties: {
+          from: {
+            type: "string",
+            description: "开始日期 YYYY-MM-DD，可选，限定当前图表区间内",
+          },
+          to: {
+            type: "string",
+            description: "结束日期 YYYY-MM-DD，可选，限定当前图表区间内",
+          },
+          limit: {
+            type: "integer",
+            description: "返回区间内最近多少根，默认 120，最大 300",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_watchlist",
+      description: "获取用户当前自选列表中的股票代码、名称及最新行情。",
+      parameters: {
+        type: "object",
+        properties: {},
       },
     },
   },
@@ -618,9 +683,32 @@ type ToolExecution = {
   summary: string;
 };
 
+type ChartRuntimeRow = {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
+  ma5: number | null;
+  ma10: number | null;
+  ma20: number | null;
+  ma60: number | null;
+};
+
+type ChartRuntime = {
+  code: string;
+  period: KlinePeriod;
+  adjust: KlineAdjust;
+  from?: string;
+  to?: string;
+  rows: ChartRuntimeRow[];
+};
+
 async function executeTool(
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  chartCtx?: ChartRuntime
 ): Promise<ToolExecution> {
   if (name === "screen_stocks") {
     const result = await screenStocks(extractScreenArgs(args));
@@ -670,9 +758,12 @@ async function executeTool(
     const periodRaw = strArg(args.period);
     const period: KlinePeriod =
       periodRaw === "week" || periodRaw === "month" ? periodRaw : "day";
+    const adjustRaw = strArg(args.adjust);
+    const adjust: KlineAdjust =
+      adjustRaw === "qfq" || adjustRaw === "hfq" ? adjustRaw : "none";
     const countRaw = numArg(args.count) ?? 60;
     const count = Math.min(120, Math.max(5, Math.floor(countRaw)));
-    const rows = await fetchKlines(code, { period, adjust: "qfq" });
+    const rows = await fetchKlines(code, { period, adjust });
     const recent = rows.slice(-count).map((row) => ({
       date: row.date,
       open: row.open,
@@ -683,8 +774,48 @@ async function executeTool(
     }));
 
     return {
-      result: { code, period, count: recent.length, rows: recent },
-      summary: `获取 ${code} 最近 ${recent.length} 根${period} K线`,
+      result: { code, period, adjust, count: recent.length, rows: recent },
+      summary: `获取 ${code} 最近 ${recent.length} 根${period === "day" ? "日" : period === "week" ? "周" : "月"}K线`,
+    };
+  }
+
+  if (name === "get_chart_klines") {
+    if (!chartCtx) {
+      throw new StockInputError("当前没有可用的图表上下文");
+    }
+
+    const from = strArg(args.from);
+    const to = strArg(args.to);
+    const limitRaw = numArg(args.limit) ?? 120;
+    const limit = Math.min(300, Math.max(1, Math.floor(limitRaw)));
+    const filtered = chartCtx.rows.filter(
+      (row) =>
+        (!from || row.date >= from) && (!to || row.date <= to)
+    );
+    const rows = filtered.slice(-limit);
+
+    return {
+      result: {
+        code: chartCtx.code,
+        period: chartCtx.period,
+        adjust: chartCtx.adjust,
+        chartRange: `${chartCtx.from ?? "最早"} ~ ${chartCtx.to ?? "最新"}`,
+        matchedCount: filtered.length,
+        returnedCount: rows.length,
+        rows,
+      },
+      summary: `读取当前图表 ${rows.length} 根 K 线（区间共 ${filtered.length} 根）`,
+    };
+  }
+
+  if (name === "get_watchlist") {
+    const { rows } = await query<{ code: string; name: string }>(
+      "SELECT code, name FROM watchlist_items ORDER BY id ASC"
+    );
+
+    return {
+      result: { items: rows },
+      summary: `读取自选列表 ${rows.length} 只`,
     };
   }
 
@@ -912,6 +1043,276 @@ export async function runAiSearch(userQuery: string): Promise<AiSearchResult> {
     answer:
       "AI 调用工具次数已达到上限。请尝试补充更明确的条件（如市场、价格区间、涨跌幅范围、时间范围）。",
     items: Array.from(stockStore.values()).slice(0, 100),
+    steps,
+  };
+}
+
+
+function computeMaValues(
+  rows: Array<{ open: number; high: number; low: number; close: number; volume?: number; date: string }>
+): Array<ChartRuntimeRow> {
+  const closes = rows.map((row) => row.close);
+  const maWindows = [5, 10, 20, 60] as const;
+
+  return rows.map((row, index) => {
+    const ma: Record<string, number | null> = {};
+
+    for (const window of maWindows) {
+      if (index + 1 < window) {
+        ma[`ma${window}`] = null;
+        continue;
+      }
+
+      let sum = 0;
+
+      for (let cursor = index - window + 1; cursor <= index; cursor += 1) {
+        sum += closes[cursor];
+      }
+
+      ma[`ma${window}`] = Number((sum / window).toFixed(4));
+    }
+
+    return {
+      date: row.date,
+      open: row.open,
+      high: row.high,
+      low: row.low,
+      close: row.close,
+      volume: row.volume ?? null,
+      ma5: ma.ma5 as number | null,
+      ma10: ma.ma10 as number | null,
+      ma20: ma.ma20 as number | null,
+      ma60: ma.ma60 as number | null,
+    };
+  });
+}
+
+function rawPrice(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return "";
+  }
+
+  return String(Number(value.toFixed(4)));
+}
+
+function formatChartRow(row: ChartRuntimeRow): string {
+  return [
+    row.date,
+    rawPrice(row.open),
+    rawPrice(row.high),
+    rawPrice(row.low),
+    rawPrice(row.close),
+    row.volume === null ? "" : String(Math.round(row.volume)),
+    rawPrice(row.ma5),
+    rawPrice(row.ma10),
+    rawPrice(row.ma20),
+    rawPrice(row.ma60),
+  ].join(",");
+}
+
+const periodLabels: Record<KlinePeriod, string> = {
+  day: "日K",
+  week: "周K",
+  month: "月K",
+};
+
+export async function runChartChat(
+  context: ChartChatContext,
+  turns: ChartChatTurn[]
+): Promise<ChartChatResult> {
+  const settings = await getAiSettings();
+
+  if (!isAiConfigured(settings)) {
+    throw new StockInputError("请先在「设置」页配置 AI 接口（兼容 OpenAI）");
+  }
+
+  const code = normalizeStockCode(context.code);
+  const allRows = await getCachedKlines(code, {
+    period: context.period,
+    adjust: context.adjust,
+    to: context.to,
+  });
+
+  if (allRows.length === 0) {
+    throw new StockInputError("当前图表暂无 K 线数据，无法分析");
+  }
+
+  const allWithMa = computeMaValues(allRows);
+  const chartRows = allWithMa.filter(
+    (row) =>
+      (!context.from || row.date >= context.from) &&
+      (!context.to || row.date <= context.to)
+  );
+
+  if (chartRows.length === 0) {
+    throw new StockInputError("当前图表区间内暂无 K 线数据，无法分析");
+  }
+
+  const first = chartRows[0];
+  const last = chartRows[chartRows.length - 1];
+  let highest = chartRows[0];
+  let lowest = chartRows[0];
+  let volumeSum = 0;
+  let volumeCount = 0;
+  let upDays = 0;
+  let downDays = 0;
+
+  for (let index = 0; index < chartRows.length; index += 1) {
+    const row = chartRows[index];
+
+    if (row.high > highest.high) {
+      highest = row;
+    }
+
+    if (row.low < lowest.low) {
+      lowest = row;
+    }
+
+    if (row.volume !== null) {
+      volumeSum += row.volume;
+      volumeCount += 1;
+    }
+
+    if (index > 0) {
+      if (row.close > chartRows[index - 1].close) {
+        upDays += 1;
+      } else if (row.close < chartRows[index - 1].close) {
+        downDays += 1;
+      }
+    }
+  }
+
+  const changePercent =
+    first.open > 0 ? ((last.close - first.open) / first.open) * 100 : 0;
+  const recentRows = chartRows.slice(-120);
+  const latestMa = {
+    ma5: last.ma5,
+    ma10: last.ma10,
+    ma20: last.ma20,
+    ma60: last.ma60,
+  };
+  const summaryLines = [
+    `当前股票：${context.name || code}（${code}）`,
+    `图表周期：${periodLabels[context.period]}（${context.period}），复权方式：${context.adjust === "none" ? "不复权" : context.adjust === "qfq" ? "前复权" : "后复权"}`,
+    `图表区间：${context.from ?? "最早"} 至 ${context.to ?? "最新"}，共 ${chartRows.length} 根 K 线`,
+    `区间首根：${first.date} 开盘 ${rawPrice(first.open)} 收盘 ${rawPrice(first.close)}`,
+    `区间末根：${last.date} 开盘 ${rawPrice(last.open)} 最高 ${rawPrice(last.high)} 最低 ${rawPrice(last.low)} 收盘 ${rawPrice(last.close)}`,
+    `区间涨跌幅（首开至末收）：${changePercent.toFixed(2)}%`,
+    `区间最高：${rawPrice(highest.high)}（${highest.date}），区间最低：${rawPrice(lowest.low)}（${lowest.date}）`,
+    `区间平均成交量：${volumeCount > 0 ? Math.round(volumeSum / volumeCount) : "--"}，上涨根数 ${upDays}，下跌根数 ${downDays}`,
+    `最新均线：MA5=${rawPrice(latestMa.ma5)}，MA10=${rawPrice(latestMa.ma10)}，MA20=${rawPrice(latestMa.ma20)}，MA60=${rawPrice(latestMa.ma60)}`,
+    `数据说明：系统已提供区间统计和最近 ${recentRows.length} 根 K 线明细（若区间超过 120 根，更早数据可调用 get_chart_klines 按日期获取）；表中均线由完整历史数据计算。`,
+  ];
+
+  const dataTable = [
+    "date,open,high,low,close,volume,ma5,ma10,ma20,ma60",
+    ...recentRows.map(formatChartRow),
+  ].join("\n");
+
+  const chartSystemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票图表分析助手。当前用户在一张蜡烛图上右键打开了 AI 分析聊天，你可以直接使用下面提供的当前图表上下文与数据，也可以调用工具获取更多数据。
+
+${summaryLines.join("\n")}
+
+最近 ${recentRows.length} 根 K 线明细（CSV）：
+${dataTable}
+
+可用工具：
+- get_chart_klines：读取当前图表任意日期区间/更早日期的 K 线明细（含均线）。
+- get_stock_klines：获取其他股票或其他周期的 K 线，用于跨图对比。
+- get_stock_quote：查询实时行情。
+- get_watchlist：获取用户自选列表。
+- screen_stocks / match_price_levels：全市场条件筛选与历史价格集合匹配。
+
+规则：
+1. 回答必须基于提供的图表数据或工具返回的真实数据，禁止编造价格、指标或行情。
+2. 用户问及当前图表其他日期、均线、成交量、支撑压力位等，优先使用已有数据；不足时调用 get_chart_klines。
+3. 用户需求涉及其他股票、其他周期或自选股对比时，调用 get_stock_klines / get_watchlist / get_stock_quote 等工具跨图取数后再回答。
+4. 用中文简洁清晰地分析，可分点说明趋势、均线、量能、关键价位与风险；不要给出确定性买卖指令或投资建议，结尾提示“以上分析仅供参考”。`;
+
+  const historyMessages: ChatMessage[] = turns
+    .slice(-12)
+    .map((turn) => ({
+      role: turn.role === "assistant" ? "assistant" : "user",
+      content: turn.content,
+    }));
+
+  const messages: ChatMessage[] = [
+    { role: "system", content: chartSystemPrompt },
+    ...historyMessages,
+  ];
+
+  const chartRuntime: ChartRuntime = {
+    code,
+    period: context.period,
+    adjust: context.adjust,
+    from: context.from,
+    to: context.to,
+    rows: chartRows,
+  };
+
+  const tools = [...aiTools, ...chartExtraTools];
+  const steps: AiSearchStep[] = [];
+
+  for (let iteration = 0; iteration < 6; iteration += 1) {
+    const message = await chatCompletion(settings, messages, tools);
+    const toolCalls = Array.isArray(message.tool_calls)
+      ? message.tool_calls
+      : [];
+
+    if (toolCalls.length === 0) {
+      const answer = (message.content || "").trim() || "分析已完成。";
+      return { answer, steps };
+    }
+
+    messages.push({
+      role: "assistant",
+      content: message.content ?? null,
+      tool_calls: toolCalls,
+    });
+
+    for (const call of toolCalls) {
+      const toolName = call.function?.name || "";
+      let args: Record<string, unknown> = {};
+
+      try {
+        const parsed = JSON.parse(call.function?.arguments || "{}");
+        args =
+          parsed && typeof parsed === "object"
+            ? (parsed as Record<string, unknown>)
+            : {};
+      } catch {
+        args = {};
+      }
+
+      let toolOutput: unknown;
+      let summary = "";
+
+      try {
+        const execution = await executeTool(toolName, args, chartRuntime);
+        toolOutput = execution.result;
+        summary = execution.summary;
+      } catch (error) {
+        toolOutput = { error: aiMessage(error) };
+        summary = `调用失败：${aiMessage(error)}`;
+      }
+
+      steps.push({ tool: toolName, summary });
+
+      const serialized = JSON.stringify(toolOutput);
+      messages.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content:
+          serialized.length > 16000
+            ? `${serialized.slice(0, 16000)}...(已截断)`
+            : serialized,
+      });
+    }
+  }
+
+  return {
+    answer:
+      "AI 调用工具次数已达到上限，请尝试把问题描述得更具体后重试。",
     steps,
   };
 }
