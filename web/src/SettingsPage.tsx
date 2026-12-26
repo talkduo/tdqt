@@ -82,6 +82,30 @@ export function SettingsPage() {
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [ruleMessage, setRuleMessage] = useState<FormMessage | null>(null);
 
+  const [aiBaseUrl, setAiBaseUrl] = useState("");
+  const [aiModel, setAiModel] = useState("");
+  const [aiKey, setAiKey] = useState("");
+  const [aiHasKey, setAiHasKey] = useState(false);
+  const [aiConfigured, setAiConfigured] = useState(false);
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiMessage, setAiMessage] = useState<FormMessage | null>(null);
+
+  const loadAi = useCallback(async () => {
+    try {
+      const settings = await api.getAiSettings();
+      setAiBaseUrl(settings.baseUrl);
+      setAiModel(settings.model);
+      setAiHasKey(settings.hasApiKey);
+      setAiConfigured(settings.configured);
+    } catch (error) {
+      setAiMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "加载 AI 配置失败",
+      });
+    }
+  }, []);
+
   const loadMail = useCallback(async () => {
     try {
       const settings = await api.getMailSettings();
@@ -115,8 +139,9 @@ export function SettingsPage() {
 
   useEffect(() => {
     void loadMail();
+    void loadAi();
     void loadRuleData();
-  }, [loadMail, loadRuleData]);
+  }, [loadMail, loadAi, loadRuleData]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -190,6 +215,60 @@ export function SettingsPage() {
     }
   }
 
+  async function handleSaveAi(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (aiSaving) {
+      return;
+    }
+
+    setAiSaving(true);
+    setAiMessage(null);
+
+    try {
+      const saved = await api.saveAiSettings({
+        baseUrl: aiBaseUrl,
+        apiKey: aiKey.trim() || undefined,
+        model: aiModel,
+      });
+
+      setAiBaseUrl(saved.baseUrl);
+      setAiModel(saved.model);
+      setAiHasKey(saved.hasApiKey);
+      setAiConfigured(saved.configured);
+      setAiKey("");
+      setAiMessage({ type: "ok", text: saved.message || "AI 接口配置已保存" });
+    } catch (error) {
+      setAiMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "保存 AI 配置失败",
+      });
+    } finally {
+      setAiSaving(false);
+    }
+  }
+
+  async function handleTestAi() {
+    if (aiTesting) {
+      return;
+    }
+
+    setAiTesting(true);
+    setAiMessage(null);
+
+    try {
+      const result = await api.testAi();
+      setAiMessage({ type: "ok", text: result.message });
+    } catch (error) {
+      setAiMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "AI 接口测试失败",
+      });
+    } finally {
+      setAiTesting(false);
+    }
+  }
+
   async function handleToggleRule(rule: AlertRule) {
     setRuleMessage(null);
 
@@ -234,6 +313,77 @@ export function SettingsPage() {
 
   return (
     <div className="settings-page">
+      <section className="settings-section">
+        <div className="section-head">
+          <h2>AI 检索设置</h2>
+          <span className="section-hint">
+            兼容 OpenAI Chat Completions 接口，用于「检索」页的自然语言选股
+          </span>
+        </div>
+
+        <form className="settings-form" onSubmit={handleSaveAi}>
+          <div className="form-grid">
+            <label className="field">
+              <span>接口地址（Base URL）</span>
+              <input
+                value={aiBaseUrl}
+                onChange={(event) => setAiBaseUrl(event.target.value)}
+                placeholder="例如 https://api.openai.com/v1"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+
+            <label className="field">
+              <span>模型名称</span>
+              <input
+                value={aiModel}
+                onChange={(event) => setAiModel(event.target.value)}
+                placeholder="例如 gpt-4o-mini"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+
+            <label className="field field-wide">
+              <span>API Key</span>
+              <input
+                type="password"
+                value={aiKey}
+                onChange={(event) => setAiKey(event.target.value)}
+                placeholder={
+                  aiHasKey ? "已保存，留空表示不修改" : "请输入 API Key"
+                }
+                autoComplete="new-password"
+                spellCheck={false}
+              />
+            </label>
+          </div>
+
+          <div className="form-actions">
+            <button type="submit" className="btn primary" disabled={aiSaving}>
+              {aiSaving ? "保存中" : "保存配置"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleTestAi()}
+              disabled={aiTesting}
+            >
+              {aiTesting ? "测试中" : "测试连接"}
+            </button>
+            <span className="form-status">
+              {aiConfigured ? "AI 接口已配置" : "AI 接口尚未配置"}
+            </span>
+            {aiMessage && (
+              <span className={`form-message ${aiMessage.type}`}>
+                {aiMessage.text}
+              </span>
+            )}
+          </div>
+        </form>
+      </section>
+
       <section className="settings-section">
         <div className="section-head">
           <h2>邮箱通知设置</h2>

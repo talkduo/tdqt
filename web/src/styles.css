@@ -1020,3 +1020,103 @@ button:disabled {
 .theme-toggle svg {
   display: block;
 }
+
+/* AI 检索页 */
+.search-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 18px 20px 40px;
+  background: var(--bg);
+}
+
+.ai-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 980px;
+}
+
+.ai-query {
+  width: 100%;
+  min-height: 84px;
+  padding: 10px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  outline: none;
+  resize: vertical;
+}
+
+.ai-query:focus {
+  border-color: var(--text);
+}
+
+.ai-query::placeholder {
+  color: var(--faint);
+}
+
+.ai-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.ai-examples-label {
+  color: var(--muted);
+}
+
+.ai-example {
+  color: var(--text-soft);
+  border-bottom: 1px dotted var(--border-strong);
+  padding: 0 0 1px;
+  text-align: left;
+}
+
+.ai-example:hover {
+  color: var(--text);
+}
+
+.ai-answer {
+  max-width: 980px;
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-soft);
+}
+
+.search-table .flat-row {
+  grid-template-columns: 1fr 1.2fr 0.8fr 0.8fr 0.8fr 2.4fr 86px;
+  min-width: 900px;
+}
+
+.match-note {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+
+.text-btn:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.flat {
+  color: var(--muted);
+}

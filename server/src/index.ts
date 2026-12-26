@@ -8,6 +8,7 @@ import { config } from "./config";
 import { closeDatabase, openDatabase, query } from "./db";
 import { runMigrations } from "./migrate";
 import { realtimeHub } from "./realtime";
+import { aiRoutes } from "./routes/ai";
 import { realtimeRoutes } from "./routes/realtime";
 import { alertsRoutes } from "./routes/alerts";
 import { stocksRoutes } from "./routes/stocks";
@@ -51,6 +52,7 @@ async function main(): Promise<void> {
   await app.register(stocksRoutes);
   await app.register(realtimeRoutes);
   await app.register(alertsRoutes);
+  await app.register(aiRoutes);
 
   realtimeHub.start();
 

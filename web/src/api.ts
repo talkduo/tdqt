@@ -90,6 +90,40 @@ export type AlertEvent = {
   triggeredAt: string;
 };
 
+export type AiSettings = {
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  configured: boolean;
+};
+
+export type AiSettingsInput = {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+};
+
+export type AiSearchItem = {
+  code: string;
+  name: string;
+  market: string;
+  price: number | null;
+  percent: number | null;
+  change60d: number | null;
+  note?: string;
+};
+
+export type AiSearchStep = {
+  tool: string;
+  summary: string;
+};
+
+export type AiSearchResult = {
+  answer: string;
+  items: AiSearchItem[];
+  steps: AiSearchStep[];
+};
+
 export type KlineResult = {
   code: string;
   period: string;
@@ -213,5 +247,31 @@ export const api = {
 
   listAlertEvents(): Promise<{ items: AlertEvent[] }> {
     return request("/api/alerts/events");
+  },
+
+  getAiSettings(): Promise<AiSettings> {
+    return request("/api/settings/ai");
+  },
+
+  saveAiSettings(
+    input: AiSettingsInput
+  ): Promise<AiSettings & { message: string }> {
+    return request("/api/settings/ai", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  },
+
+  testAi(): Promise<{ ok: boolean; message: string }> {
+    return request("/api/settings/ai/test", { method: "POST" });
+  },
+
+  aiSearch(query: string): Promise<AiSearchResult> {
+    return request("/api/ai/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    });
   },
 };

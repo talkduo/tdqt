@@ -10,13 +10,14 @@ import {
   type WatchItem,
 } from "./api";
 import { CandleChart } from "./CandleChart";
+import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 
 type Period = "day" | "week" | "month";
 type RangeKey = "1M" | "3M" | "6M" | "1Y" | "custom";
 type Theme = "light" | "dark";
 type StreamState = "connecting" | "live" | "reconnecting";
-type View = "market" | "settings";
+type View = "market" | "search" | "settings";
 
 const periodOptions: Array<{ value: Period; label: string }> = [
   { value: "day", label: "日K" },
@@ -620,6 +621,13 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={view === "search" ? "active" : undefined}
+              onClick={() => setView("search")}
+            >
+              检索
+            </button>
+            <button
+              type="button"
               className={view === "settings" ? "active" : undefined}
               onClick={() => setView("settings")}
             >
@@ -673,6 +681,15 @@ export default function App() {
 
       {view === "settings" ? (
         <SettingsPage />
+      ) : view === "search" ? (
+        <SearchPage
+          existingCodes={items.map((item) => item.code)}
+          onWatchAdded={() => {
+            void loadWatchlist();
+            void loadAlertState();
+          }}
+          onOpenSettings={() => setView("settings")}
+        />
       ) : (
       <main className="layout">
         <aside className="watchlist-panel">
