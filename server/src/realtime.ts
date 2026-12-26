@@ -1,6 +1,6 @@
 import { evaluateAlerts } from "./alerts";
 import { query } from "./db";
-import { fetchQuotesFast, type Quote } from "./stocks";
+import { fetchQuotesFast, type Quote, type QuoteResult } from "./stocks";
 
 export type RealtimeQuoteItem = {
   code: string;
@@ -15,12 +15,14 @@ export type QuotesPayload = {
 };
 
 type Listener = (payload: QuotesPayload) => void;
+type ChangeListener = () => void;
 
 const activeIntervalMs = 2000;
 const idleIntervalMs = 10000;
 
 class RealtimeHub {
   private listeners = new Set<Listener>();
+  private changeListeners = new Set<ChangeListener>();
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
   private started = false;
@@ -41,6 +43,26 @@ class RealtimeHub {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  subscribeChanges(listener: ChangeListener): () => void {
+    this.changeListeners.add(listener);
+
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  notifyWatchlistChanged(): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener();
+      } catch {
+        // 单个订阅者通知失败不影响其他连接
+      }
+    }
+
+    this.kick();
   }
 
   kick(): void {
@@ -93,33 +115,32 @@ class RealtimeHub {
           "SELECT code FROM watchlist_items ORDER BY id ASC"
         );
         const codes = codeResult.rows.map((row) => row.code);
+        const quoteMap: Record<string, QuoteResult> =
+          codes.length > 0 ? await fetchQuotesFast(codes) : {};
 
-        if (codes.length > 0) {
-          const quoteMap = await fetchQuotesFast(codes);
+        if (hasSubscribers) {
+          // 自选为空时也推送空列表，便于客户端同步外部变更（如清空自选）
+          const payload: QuotesPayload = {
+            type: "quotes",
+            time: new Date().toISOString(),
+            items: codes.map((code) => ({
+              code,
+              quote: quoteMap[code]?.quote ?? null,
+              error: quoteMap[code]?.error ?? null,
+            })),
+          };
 
-          if (hasSubscribers) {
-            const payload: QuotesPayload = {
-              type: "quotes",
-              time: new Date().toISOString(),
-              items: codes.map((code) => ({
-                code,
-                quote: quoteMap[code]?.quote ?? null,
-                error: quoteMap[code]?.error ?? null,
-              })),
-            };
-
-            for (const listener of this.listeners) {
-              try {
-                listener(payload);
-              } catch {
-                // 单个订阅者写入失败不影响其他连接
-              }
+          for (const listener of this.listeners) {
+            try {
+              listener(payload);
+            } catch {
+              // 单个订阅者写入失败不影响其他连接
             }
           }
+        }
 
-          if (hasActiveRules) {
-            await evaluateAlerts(quoteMap);
-          }
+        if (hasActiveRules && codes.length > 0) {
+          await evaluateAlerts(quoteMap);
         }
       }
     } catch (error) {

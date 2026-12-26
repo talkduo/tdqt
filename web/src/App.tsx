@@ -251,6 +251,8 @@ export default function App() {
 
   const selectedCodeRef = useRef(selectedCode);
   selectedCodeRef.current = selectedCode;
+  const itemsRef = useRef<WatchItem[]>([]);
+  itemsRef.current = items;
 
   const applyRealtimeQuotes = useCallback((payload: QuotesStreamPayload) => {
     const updateMap = new Map(payload.items.map((item) => [item.code, item]));
@@ -316,15 +318,33 @@ export default function App() {
         }
       };
 
+      eventSource.addEventListener("watchlist", () => {
+        if (!disposed && source === eventSource) {
+          void loadWatchlist(true);
+        }
+      });
+
       eventSource.addEventListener("quotes", (event) => {
         if (disposed) {
           return;
         }
 
         try {
-          applyRealtimeQuotes(
-            JSON.parse((event as MessageEvent<string>).data) as QuotesStreamPayload
-          );
+          const payload = JSON.parse(
+            (event as MessageEvent<string>).data
+          ) as QuotesStreamPayload;
+          const remoteCodes = payload.items.map((item) => item.code);
+          const localCodes = new Set(itemsRef.current.map((item) => item.code));
+          const changed =
+            remoteCodes.length !== localCodes.size ||
+            remoteCodes.some((code) => !localCodes.has(code));
+
+          if (changed) {
+            // 服务端自选列表变化（含其他客户端/接口修改）时自动同步列表
+            void loadWatchlist(true);
+          }
+
+          applyRealtimeQuotes(payload);
         } catch {
           // 忽略格式异常的数据帧
         }
@@ -354,7 +374,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", handleVisibility);
       closeSource();
     };
-  }, [applyRealtimeQuotes]);
+  }, [applyRealtimeQuotes, loadWatchlist]);
 
   useEffect(() => {
     if (streamState === "live") {
@@ -498,7 +518,13 @@ export default function App() {
       setSelectedCode(response.item.code);
       void loadWatchlist(true);
     } catch (error) {
-      setAddError(error instanceof Error ? error.message : "添加自选失败");
+      const message = error instanceof Error ? error.message : "添加自选失败";
+      setAddError(message);
+
+      if (message.includes("已在自选")) {
+        // 前端列表过期时自动重新同步
+        void loadWatchlist(true);
+      }
     } finally {
       setAdding(false);
     }

@@ -82,7 +82,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
 
     const row = rows[0];
 
-    realtimeHub.kick();
+    realtimeHub.notifyWatchlistChanged();
 
     reply.code(201);
     return {
@@ -117,7 +117,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
         return { error: "自选记录不存在" };
       }
 
-      realtimeHub.kick();
+      realtimeHub.notifyWatchlistChanged();
 
       return { ok: true };
     }

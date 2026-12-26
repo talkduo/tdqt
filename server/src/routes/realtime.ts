@@ -27,6 +27,11 @@ export async function realtimeRoutes(app: FastifyInstance): Promise<void> {
     };
 
     const unsubscribe = realtimeHub.subscribe(send);
+    const unsubscribeChanges = realtimeHub.subscribeChanges(() => {
+      if (!closed) {
+        response.write("event: watchlist\ndata: {}\n\n");
+      }
+    });
     const heartbeat = setInterval(() => {
       if (!closed) {
         response.write(": ping\n\n");
@@ -41,6 +46,7 @@ export async function realtimeRoutes(app: FastifyInstance): Promise<void> {
       closed = true;
       clearInterval(heartbeat);
       unsubscribe();
+      unsubscribeChanges();
     };
 
     request.raw.on("close", cleanup);
