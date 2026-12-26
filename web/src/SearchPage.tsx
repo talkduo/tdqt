@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 
 import {
@@ -23,6 +24,10 @@ type SearchPageProps = {
   onWatchAdded: () => void;
   onOpenSettings: () => void;
 };
+
+const minLeftPaneWidth = 320;
+const minRightPaneWidth = 340;
+const splitDividerWidth = 8;
 
 const examples = [
   "2个月涨跌幅在 2% 到 3% 之间，且近 2 个月日K线价格中存在 9.143 和 9.168 的股票",
@@ -167,8 +172,13 @@ export function SearchPage({
   const [addingCode, setAddingCode] = useState<string | null>(null);
   const [freshCodes, setFreshCodes] = useState<Set<string>>(new Set());
   const [previewCode, setPreviewCode] = useState<string | null>(null);
+  const [leftClosed, setLeftClosed] = useState(false);
+  const [rightClosed, setRightClosed] = useState(false);
+  const [rightWidth, setRightWidth] = useState(0);
 
   const taskRef = useRef<SearchTask | null>(null);
+  const splitRef = useRef<HTMLDivElement | null>(null);
+  const rightPaneRef = useRef<HTMLElement | null>(null);
   const activeTaskIdRef = useRef<string | null>(null);
   const streamRef = useRef<EventSource | null>(null);
   const retryTimerRef = useRef<number | null>(null);
@@ -183,6 +193,49 @@ export function SearchPage({
     previewCode && task
       ? (task.items.find((item) => item.code === previewCode) ?? null)
       : null;
+  const splitActive = Boolean(previewItem);
+  const rightVisible = Boolean(previewItem && !rightClosed);
+  const leftVisible = !leftClosed;
+
+  useEffect(() => {
+    if (!previewCode) {
+      return;
+    }
+
+    if (!task || !task.items.some((item) => item.code === previewCode)) {
+      setPreviewCode(null);
+    }
+  }, [previewCode, task]);
+
+  useEffect(() => {
+    if (!previewCode) {
+      setLeftClosed(false);
+      setRightClosed(false);
+    }
+  }, [previewCode]);
+
+  useEffect(() => {
+    if (!splitActive) {
+      return;
+    }
+
+    const handleWindowResize = () => {
+      const containerWidth =
+        splitRef.current?.getBoundingClientRect().width ?? window.innerWidth;
+      const maxRight = Math.max(
+        minRightPaneWidth,
+        containerWidth - minLeftPaneWidth - splitDividerWidth
+      );
+      setRightWidth((previous) =>
+        previous > 0
+          ? Math.min(maxRight, Math.max(minRightPaneWidth, previous))
+          : previous
+      );
+    };
+
+    window.addEventListener("resize", handleWindowResize);
+    return () => window.removeEventListener("resize", handleWindowResize);
+  }, [splitActive]);
 
   useEffect(() => {
     try {
@@ -393,6 +446,9 @@ export function SearchPage({
         setError(null);
         setAddError(null);
         setFreshCodes(new Set());
+        setPreviewCode(null);
+        setLeftClosed(false);
+        setRightClosed(false);
 
         try {
           window.localStorage.setItem("tdqt.search.activeTaskId", id);
@@ -485,6 +541,8 @@ export function SearchPage({
       activeTaskIdRef.current = response.task.id;
       setFreshCodes(new Set());
       setPreviewCode(null);
+      setLeftClosed(false);
+      setRightClosed(false);
       setQuery(queryText);
       updateTask(response.task);
 
@@ -529,6 +587,7 @@ export function SearchPage({
       activeTaskIdRef.current = null;
       updateTask(null);
       setFreshCodes(new Set());
+      setPreviewCode(null);
 
       try {
         window.localStorage.removeItem("tdqt.search.activeTaskId");
@@ -545,6 +604,64 @@ export function SearchPage({
         requestError instanceof Error ? requestError.message : "删除检索记录失败"
       );
     }
+  }
+
+  function openPreview(code: string) {
+    setPreviewCode(code);
+    setRightClosed(false);
+
+    if (rightWidth <= 0) {
+      const containerWidth =
+        splitRef.current?.getBoundingClientRect().width ?? window.innerWidth;
+      const maxRight = Math.max(
+        minRightPaneWidth,
+        containerWidth - minLeftPaneWidth - splitDividerWidth
+      );
+      const preferred = Math.max(
+        minRightPaneWidth,
+        Math.min(maxRight, Math.round(window.innerWidth * 0.5))
+      );
+      setRightWidth(preferred);
+    }
+  }
+
+  function handleDividerMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const container = splitRef.current;
+
+    if (!container) {
+      return;
+    }
+
+    const startX = event.clientX;
+    const startWidth =
+      rightPaneRef.current?.getBoundingClientRect().width ||
+      rightWidth ||
+      Math.round(window.innerWidth * 0.5);
+    const containerWidth = container.getBoundingClientRect().width;
+    const maxRight = Math.max(
+      minRightPaneWidth,
+      containerWidth - minLeftPaneWidth - splitDividerWidth
+    );
+
+    const handleMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.clientX - startX;
+      const next = Math.min(
+        maxRight,
+        Math.max(minRightPaneWidth, startWidth - delta)
+      );
+      setRightWidth(next);
+    };
+
+    const handleUp = () => {
+      document.removeEventListener("mousemove", handleMove);
+      document.removeEventListener("mouseup", handleUp);
+      document.body.classList.remove("resizing");
+    };
+
+    document.body.classList.add("resizing");
+    document.addEventListener("mousemove", handleMove);
+    document.addEventListener("mouseup", handleUp);
   }
 
   async function handleAdd(item: AiSearchItem) {
@@ -569,7 +686,35 @@ export function SearchPage({
   }
 
   return (
-    <div className="search-page">
+    <div className={`search-page${splitActive ? " split-active" : ""}`}>
+      <div className="search-workspace" ref={splitRef}>
+        {leftVisible && (
+          <div className="search-left-pane">
+            {splitActive && (
+              <div className="search-pane-bar">
+                <span className="search-pane-title">检索列表</span>
+                <div className="search-pane-actions">
+                  {rightClosed && previewItem && (
+                    <button
+                      type="button"
+                      className="text-btn"
+                      onClick={() => setRightClosed(false)}
+                    >
+                      展开右栏
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => setLeftClosed(true)}
+                  >
+                    关闭左栏
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="search-left-scroll">
+
       <section className="settings-section">
         <div className="section-head">
           <h2>AI 检索</h2>
@@ -728,7 +873,7 @@ export function SearchPage({
                       type="button"
                       className="search-stock-cell search-stock-button"
                       title="查看K线"
-                      onClick={() => setPreviewCode(item.code)}
+                      onClick={() => openPreview(item.code)}
                     >
                       <span className="search-stock-name">
                         {item.name || item.code}
@@ -759,7 +904,7 @@ export function SearchPage({
                         className="search-add-icon search-chart-icon"
                         title="查看K线"
                         aria-label={`查看 ${item.code} 的K线`}
-                        onClick={() => setPreviewCode(item.code)}
+                        onClick={() => openPreview(item.code)}
                       >
                         <ChartIcon />
                       </button>
@@ -792,15 +937,71 @@ export function SearchPage({
         </section>
       )}
 
-      {previewItem && task && (
-        <SearchKlinePanel
-          item={previewItem}
-          items={task.items}
-          theme={theme}
-          onSelect={(next) => setPreviewCode(next.code)}
-          onClose={() => setPreviewCode(null)}
-        />
-      )}
+            </div>
+          </div>
+        )}
+
+        {leftVisible && rightVisible && (
+          <div
+            className="search-split-divider"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整左右栏宽度"
+            onMouseDown={handleDividerMouseDown}
+          />
+        )}
+
+        {rightVisible && previewItem && task && (
+          <aside
+            ref={rightPaneRef}
+            className={`search-right-pane${leftVisible ? "" : " expanded"}`}
+            style={
+              leftVisible
+                ? {
+                    width:
+                      rightWidth > 0
+                        ? rightWidth
+                        : Math.round(window.innerWidth * 0.5),
+                  }
+                : undefined
+            }
+          >
+            <SearchKlinePanel
+              item={previewItem}
+              items={task.items}
+              theme={theme}
+              leftCollapsed={!leftVisible}
+              onExpandLeft={() => setLeftClosed(false)}
+              onSelect={(next) => openPreview(next.code)}
+              onClose={() => setRightClosed(true)}
+            />
+          </aside>
+        )}
+
+        {!leftVisible && !rightVisible && (
+          <div className="search-workspace-empty">
+            <div>左右栏均已关闭</div>
+            <div className="search-workspace-empty-actions">
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => setLeftClosed(false)}
+              >
+                展开左栏
+              </button>
+              {previewItem && task && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => setRightClosed(false)}
+                >
+                  展开右栏
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

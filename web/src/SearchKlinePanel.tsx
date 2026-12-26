@@ -11,6 +11,8 @@ type Props = {
   item: AiSearchItem;
   items: AiSearchItem[];
   theme: Theme;
+  leftCollapsed?: boolean;
+  onExpandLeft?: () => void;
   onSelect: (item: AiSearchItem) => void;
   onClose: () => void;
 };
@@ -84,6 +86,8 @@ export function SearchKlinePanel({
   item,
   items,
   theme,
+  leftCollapsed = false,
+  onExpandLeft,
   onSelect,
   onClose,
 }: Props) {
@@ -137,47 +141,60 @@ export function SearchKlinePanel({
         : "down";
 
   return (
-    <div className="search-kline-overlay" role="dialog" aria-label="K线预览">
+    <div className="search-kline-panel" aria-label="K线详情">
       <div className="search-kline-head">
-        <div className="search-kline-title">
-          <strong>{item.name || item.code}</strong>
-          <span className="search-kline-code">{item.code}</span>
-          <span className="search-kline-price">{formatPrice(item.price)}</span>
-          <span className={`search-kline-percent ${direction}`}>
-            {formatPercent(item.percent)}
-          </span>
-        </div>
+        <div className="search-kline-head-top">
+          <div className="search-kline-title">
+            <strong>{item.name || item.code}</strong>
+            <span className="search-kline-code">{item.code}</span>
+            <span className="search-kline-price">{formatPrice(item.price)}</span>
+            <span className={`search-kline-percent ${direction}`}>
+              {formatPercent(item.percent)}
+            </span>
+          </div>
 
-        <div className="search-kline-nav">
-          <button
-            type="button"
-            className="text-btn"
-            disabled={index <= 0}
-            onClick={() => {
-              const previous = items[index - 1];
-              if (previous) {
-                onSelect(previous);
-              }
-            }}
-          >
-            上一个
-          </button>
-          <span className="search-kline-count">
-            {index >= 0 ? `${index + 1} / ${items.length}` : "--"}
-          </span>
-          <button
-            type="button"
-            className="text-btn"
-            disabled={index < 0 || index >= items.length - 1}
-            onClick={() => {
-              const next = items[index + 1];
-              if (next) {
-                onSelect(next);
-              }
-            }}
-          >
-            下一个
-          </button>
+          <div className="search-kline-nav">
+            <button
+              type="button"
+              className="text-btn"
+              disabled={index <= 0}
+              onClick={() => {
+                const previous = items[index - 1];
+                if (previous) {
+                  onSelect(previous);
+                }
+              }}
+            >
+              上一个
+            </button>
+            <span className="search-kline-count">
+              {index >= 0 ? `${index + 1} / ${items.length}` : "--"}
+            </span>
+            <button
+              type="button"
+              className="text-btn"
+              disabled={index < 0 || index >= items.length - 1}
+              onClick={() => {
+                const next = items[index + 1];
+                if (next) {
+                  onSelect(next);
+                }
+              }}
+            >
+              下一个
+            </button>
+          </div>
+
+          <div className="search-kline-head-actions">
+            {leftCollapsed && onExpandLeft && (
+              <button type="button" className="text-btn" onClick={onExpandLeft}>
+                展开左栏
+              </button>
+            )}
+            <button type="button" className="text-btn" onClick={onClose}>
+              关闭右栏
+            </button>
+          </div>
         </div>
 
         <div className="search-kline-controls">
@@ -205,9 +222,6 @@ export function SearchKlinePanel({
               </button>
             ))}
           </div>
-          <button type="button" className="text-btn" onClick={onClose}>
-            关闭
-          </button>
         </div>
       </div>
 
