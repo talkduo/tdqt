@@ -39,6 +39,10 @@ function getDatabase(): DatabaseSync {
   return database;
 }
 
+export function getRawDatabase(): DatabaseSync {
+  return getDatabase();
+}
+
 function convertPlaceholders(
   sql: string,
   params: QueryParam[]

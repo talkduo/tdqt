@@ -212,6 +212,7 @@ export type KlineQuery = {
   adjust: KlineAdjust;
   from?: string;
   to?: string;
+  count?: number;
 };
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -258,12 +259,17 @@ export async function fetchKlines(
 ): Promise<KlineRow[]> {
   let rows: KlineRow[];
 
+  const count =
+    query.count !== undefined && Number.isFinite(query.count)
+      ? Math.min(8000, Math.max(10, Math.floor(query.count)))
+      : computeCount(query.period, query.from);
+
   try {
     rows = await withTimeout(
       stocks.auto.getKlines(code, {
         period: query.period,
         adjust: query.adjust,
-        count: computeCount(query.period, query.from),
+        count,
       })
     );
   } catch (error) {

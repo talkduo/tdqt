@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
+import { getCachedKlines } from "../klines";
 import {
-  fetchKlines,
   type KlineAdjust,
   type KlinePeriod,
   normalizeStockCode,
@@ -55,7 +55,7 @@ export async function stocksRoutes(app: FastifyInstance): Promise<void> {
         throw new StockInputError("开始日期不能晚于结束日期");
       }
 
-      const items = await fetchKlines(code, { period, adjust, from, to });
+      const items = await getCachedKlines(code, { period, adjust, from, to });
 
       return {
         code,
