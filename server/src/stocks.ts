@@ -1,7 +1,13 @@
 import { stocks } from "stock-api";
+import { fetchTencentQuotes } from "./tencentQuote";
 
 export type KlinePeriod = "day" | "week" | "month";
 export type KlineAdjust = "none" | "qfq" | "hfq";
+
+export type OrderBookLevel = {
+  price: number | null;
+  volume: number | null;
+};
 
 export type Quote = {
   code: string;
@@ -12,6 +18,25 @@ export type Quote = {
   percent: number;
   yesterday: number;
   source?: string;
+  open?: number | null;
+  change?: number | null;
+  turnover?: number | null;
+  pe?: number | null;
+  avgPrice?: number | null;
+  volume?: number | null;
+  amount?: number | null;
+  marketCap?: number | null;
+  floatMarketCap?: number | null;
+  amplitude?: number | null;
+  pb?: number | null;
+  volumeRatio?: number | null;
+  limitUp?: number | null;
+  limitDown?: number | null;
+  bids?: OrderBookLevel[];
+  asks?: OrderBookLevel[];
+  timestamp?: string | null;
+  board?: string | null;
+  currency?: string | null;
 };
 
 export type KlineRow = {
@@ -110,19 +135,17 @@ function isValidQuote(stock: Quote | undefined): stock is Quote {
 }
 
 export async function fetchQuote(code: string): Promise<Quote> {
-  let stock: Quote | undefined;
+  let stock: Quote | undefined | null;
 
-  // 优先走腾讯批量行情接口，通常百毫秒级返回；失败再回退到自动数据源
+  // 优先直连腾讯行情接口，可拿到完整盘口、成交与估值字段；失败再回退自动数据源
   try {
-    const batch = await withTimeout(stocks.tencent.getStocks([code]), 3500);
-    stock = (batch || []).find(
-      (item) => item.code === code && isValidQuote(item)
-    );
+    const batch = await fetchTencentQuotes([code], 4000);
+    stock = batch[code] ?? undefined;
   } catch {
     stock = undefined;
   }
 
-  if (!stock) {
+  if (!stock || !isValidQuote(stock)) {
     try {
       stock = await withTimeout(stocks.auto.getStock(code), 10000);
     } catch (error) {
@@ -134,11 +157,12 @@ export async function fetchQuote(code: string): Promise<Quote> {
     }
   }
 
-  if (!isValidQuote(stock)) {
+  if (!stock || !isValidQuote(stock)) {
     throw new StockInputError("未找到该股票的行情数据，请检查代码是否正确");
   }
 
   return {
+    ...stock,
     code: stock.code,
     name: stock.name,
     now: stock.now,
@@ -146,7 +170,7 @@ export async function fetchQuote(code: string): Promise<Quote> {
     high: stock.high,
     percent: stock.percent,
     yesterday: stock.yesterday,
-    source: stock.source,
+    source: stock.source || "tencent",
   };
 }
 
@@ -182,11 +206,12 @@ export async function fetchQuotesFast(
   const found = new Map<string, Quote>();
 
   try {
-    const batch = await withTimeout(stocks.tencent.getStocks(codes), 8000);
+    const batch = await fetchTencentQuotes(codes, 5000);
 
-    for (const stock of batch || []) {
-      if (isValidQuote(stock)) {
-        found.set(stock.code, {
+    for (const [code, stock] of Object.entries(batch)) {
+      if (stock && isValidQuote(stock)) {
+        found.set(code, {
+          ...stock,
           code: stock.code,
           name: stock.name,
           now: stock.now,
@@ -194,7 +219,7 @@ export async function fetchQuotesFast(
           high: stock.high,
           percent: stock.percent,
           yesterday: stock.yesterday,
-          source: stock.source,
+          source: stock.source || "tencent",
         });
       }
     }

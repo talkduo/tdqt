@@ -11,20 +11,31 @@ import {
 } from "./api";
 import { CandleChart } from "./CandleChart";
 import { ChartChat } from "./ChartChat";
+import { IntradayChart } from "./IntradayChart";
+import { OrderBook } from "./OrderBook";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 
-type Period = "day" | "week" | "month";
+type Period = "minute" | "five_day" | "day" | "week" | "month";
+type KlinePeriod = Exclude<Period, "minute" | "five_day">;
 type RangeKey = "realtime" | "1M" | "3M" | "6M" | "1Y" | "custom";
 type Theme = "light" | "dark";
 type StreamState = "connecting" | "live" | "reconnecting";
 type View = "market" | "search" | "settings";
 
 const periodOptions: Array<{ value: Period; label: string }> = [
+  { value: "minute", label: "分时" },
+  { value: "five_day", label: "五日" },
   { value: "day", label: "日K" },
   { value: "week", label: "周K" },
   { value: "month", label: "月K" },
 ];
+
+const klinePeriods: KlinePeriod[] = ["day", "week", "month"];
+
+function isKlinePeriod(value: Period): value is KlinePeriod {
+  return klinePeriods.includes(value as KlinePeriod);
+}
 
 const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "realtime", label: "实时" },
@@ -87,7 +98,150 @@ function formatPercent(value: number | null | undefined): string {
   return `${percent > 0 ? "+" : ""}${percent.toFixed(2)}%`;
 }
 
-function percentClass(value: number | null | undefined): string {
+function formatAmount(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  const abs = Math.abs(value);
+
+  if (abs >= 100000000) {
+    return `${(value / 100000000).toFixed(2)}亿`;
+  }
+
+  if (abs >= 10000) {
+    return `${(value / 10000).toFixed(2)}万`;
+  }
+
+  return value.toFixed(2);
+}
+
+function formatVolumeShares(
+  value: number | null | undefined,
+  isHK: boolean
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  if (isHK) {
+    return `${formatAmount(value)}股`;
+  }
+
+  const lots = value / 100;
+
+  if (lots >= 10000) {
+    return `${(lots / 10000).toFixed(2)}万手`;
+  }
+
+  return `${Math.round(lots)}手`;
+}
+
+function formatMetric(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  return value.toFixed(digits);
+}
+
+type QuoteStat = {
+  label: string;
+  value: string;
+  tone?: "up" | "down" | "flat";
+};
+
+function buildQuoteStats(
+  quote: Quote | null,
+  code: string
+): QuoteStat[] {
+  if (!quote) {
+    return [];
+  }
+
+  const isHK = code.startsWith("HK");
+  const base = quote.yesterday;
+  const toneOf = (value: number | null | undefined): QuoteStat["tone"] => {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return "flat";
+    }
+
+    if (value > base) {
+      return "up";
+    }
+
+    if (value < base) {
+      return "down";
+    }
+
+    return "flat";
+  };
+
+  return [
+    { label: "今开", value: formatPrice(quote.open), tone: toneOf(quote.open) },
+    { label: "最高", value: formatPrice(quote.high), tone: toneOf(quote.high) },
+    { label: "最低", value: formatPrice(quote.low), tone: toneOf(quote.low) },
+    { label: "昨收", value: formatPrice(quote.yesterday) },
+    {
+      label: "涨跌额",
+      value:
+        quote.change === null || quote.change === undefined
+          ? "--"
+          : `${quote.change > 0 ? "+" : ""}${quote.change.toFixed(2)}`,
+      tone: percentClass(quote.change),
+    },
+    {
+      label: "换手",
+      value:
+        quote.turnover === null || quote.turnover === undefined
+          ? "--"
+          : `${quote.turnover.toFixed(2)}%`,
+    },
+    { label: "市盈", value: formatMetric(quote.pe) },
+    { label: "均价", value: formatPrice(quote.avgPrice) },
+    {
+      label: "成交量",
+      value: formatVolumeShares(quote.volume, isHK),
+    },
+    { label: "成交额", value: formatAmount(quote.amount) },
+    {
+      label: "市值",
+      value:
+        quote.marketCap === null || quote.marketCap === undefined
+          ? "--"
+          : `${quote.marketCap.toFixed(2)}亿`,
+    },
+    {
+      label: "振幅",
+      value:
+        quote.amplitude === null || quote.amplitude === undefined
+          ? "--"
+          : `${quote.amplitude.toFixed(2)}%`,
+    },
+    { label: "市净率", value: formatMetric(quote.pb) },
+    { label: "量比", value: formatMetric(quote.volumeRatio) },
+    {
+      label: "涨停",
+      value: formatPrice(quote.limitUp),
+      tone: "up",
+    },
+    {
+      label: "跌停",
+      value: formatPrice(quote.limitDown),
+      tone: "down",
+    },
+  ];
+}
+
+function getInitialShowOrderBook(): boolean {
+  try {
+    return window.localStorage.getItem("tdqt.orderBook") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function percentClass(value: number | null | undefined): "up" | "down" | "flat" {
   if (
     value === null ||
     value === undefined ||
@@ -162,6 +316,7 @@ export default function App() {
   const [items, setItems] = useState<WatchItem[]>([]);
   const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
+  const [showOrderBook, setShowOrderBook] = useState(getInitialShowOrderBook);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -221,6 +376,17 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [leftCollapsed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "tdqt.orderBook",
+        showOrderBook ? "1" : "0"
+      );
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [showOrderBook]);
 
   const loadWatchlist = useCallback(async (silent = false) => {
     if (!silent) {
@@ -457,7 +623,7 @@ export default function App() {
   }, [klines]);
 
   useEffect(() => {
-    if (!selectedCode) {
+    if (!selectedCode || !isKlinePeriod(period)) {
       setKlines([]);
       klinesRef.current = [];
       setKlinesLoading(false);
@@ -500,7 +666,7 @@ export default function App() {
   }, [selectedCode, period]);
 
   useEffect(() => {
-    if (!selectedCode) {
+    if (!selectedCode || !isKlinePeriod(period)) {
       return;
     }
 
@@ -1035,6 +1201,11 @@ export default function App() {
                 <div className="chart-name-row">
                   <h2>{selectedItem.name}</h2>
                   <span className="code-tag">{selectedItem.code}</span>
+                  {selectedItem.quote?.board && (
+                    <span className="stock-tag">
+                      {selectedItem.quote.board}
+                    </span>
+                  )}
                 </div>
 
                 <div className="chart-price-row">
@@ -1046,19 +1217,25 @@ export default function App() {
                     {formatPrice(selectedItem.quote?.now)}
                   </span>
                   <span
+                    className={`big-change ${percentClass(
+                      selectedItem.quote?.percent
+                    )}`}
+                  >
+                    {selectedItem.quote?.change !== null &&
+                    selectedItem.quote?.change !== undefined
+                      ? `${selectedItem.quote.change > 0 ? "+" : ""}${selectedItem.quote.change.toFixed(2)}`
+                      : "--"}
+                  </span>
+                  <span
                     className={`big-percent ${percentClass(
                       selectedItem.quote?.percent
                     )}`}
                   >
                     {formatPercent(selectedItem.quote?.percent)}
                   </span>
-                  {selectedItem.quote && (
+                  {selectedItem.quote?.timestamp && (
                     <span className="quote-meta">
-                      <span>最高 {formatPrice(selectedItem.quote.high)}</span>
-                      <span className="meta-sep" />
-                      <span>最低 {formatPrice(selectedItem.quote.low)}</span>
-                      <span className="meta-sep" />
-                      <span>昨收 {formatPrice(selectedItem.quote.yesterday)}</span>
+                      <span>更新 {selectedItem.quote.timestamp}</span>
                     </span>
                   )}
                 </div>
@@ -1083,23 +1260,37 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="segmented" role="group" aria-label="时间范围">
-                {rangeOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={rangeKey === option.value ? "active" : undefined}
-                    onClick={() => {
-                      setRangeKey(option.value);
-                      setKlinesError(null);
-                    }}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+              {isKlinePeriod(period) && (
+                <div className="segmented" role="group" aria-label="时间范围">
+                  {rangeOptions.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={
+                        rangeKey === option.value ? "active" : undefined
+                      }
+                      onClick={() => {
+                        setRangeKey(option.value);
+                        setKlinesError(null);
+                      }}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-              {rangeKey === "custom" && (
+              {selectedItem && (
+                <button
+                  type="button"
+                  className={`btn small${showOrderBook ? " primary" : ""}`}
+                  onClick={() => setShowOrderBook((previous) => !previous)}
+                >
+                  {showOrderBook ? "隐藏盘口" : "显示盘口"}
+                </button>
+              )}
+
+              {isKlinePeriod(period) && rangeKey === "custom" && (
                 <div className="custom-range">
                   <input
                     type="date"
@@ -1127,6 +1318,25 @@ export default function App() {
               )}
             </div>
           </div>
+
+          {selectedItem && (
+            <div className="quote-stats" aria-label="行情数据">
+              {buildQuoteStats(selectedItem.quote, selectedItem.code).map(
+                (stat) => (
+                  <div className="quote-stat" key={stat.label}>
+                    <span className="quote-stat-label">{stat.label}</span>
+                    <span
+                      className={`quote-stat-value ${
+                        stat.tone ? stat.tone : ""
+                      }`}
+                    >
+                      {stat.value}
+                    </span>
+                  </div>
+                )
+              )}
+            </div>
+          )}
 
           {selectedItem && (
             <div className="alert-bar">
@@ -1216,7 +1426,7 @@ export default function App() {
           <div
             className="chart-body"
             onContextMenu={(event) => {
-              if (!selectedItem) {
+              if (!selectedItem || !isKlinePeriod(period)) {
                 return;
               }
 
@@ -1227,23 +1437,41 @@ export default function App() {
               });
             }}
           >
-            {selectedItem ? (
-              <CandleChart
-                data={klines}
-                loading={klinesLoading}
-                error={klinesError}
-                periodLabel={periodLabel}
-                theme={theme}
-                viewKey={viewKey}
-                liveQuote={klineCode === selectedCode ? liveQuote : null}
-                rangeStart={rangeStart}
-                rangeEnd={rangeEnd}
-                realtime={rangeKey === "realtime"}
+            <div className="chart-main">
+              {selectedItem ? (
+                isKlinePeriod(period) ? (
+                  <CandleChart
+                    data={klines}
+                    loading={klinesLoading}
+                    error={klinesError}
+                    periodLabel={periodLabel}
+                    theme={theme}
+                    viewKey={viewKey}
+                    liveQuote={klineCode === selectedCode ? liveQuote : null}
+                    rangeStart={rangeStart}
+                    rangeEnd={rangeEnd}
+                    realtime={rangeKey === "realtime"}
+                  />
+                ) : (
+                  <IntradayChart
+                    code={selectedItem.code}
+                    days={period === "five_day" ? 5 : 1}
+                    theme={theme}
+                    liveQuote={liveQuote}
+                  />
+                )
+              ) : (
+                <div className="empty chart-empty">
+                  点击左侧自选股票查看行情图表
+                </div>
+              )}
+            </div>
+
+            {selectedItem && showOrderBook && (
+              <OrderBook
+                code={selectedItem.code}
+                quote={selectedItem.quote}
               />
-            ) : (
-              <div className="empty chart-empty">
-                点击左侧自选股票查看蜡烛图
-              </div>
             )}
           </div>
         </section>
@@ -1273,7 +1501,7 @@ export default function App() {
           context={{
             code: selectedItem.code,
             name: selectedItem.name || selectedItem.code,
-            period,
+            period: isKlinePeriod(period) ? period : "day",
             from: currentRange.from,
             to: currentRange.to,
           }}

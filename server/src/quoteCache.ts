@@ -15,8 +15,66 @@ type QuoteCacheRow = {
   percent: number;
   yesterday: number;
   source: string | null;
+  detail: string | null;
   updated_at: string;
 };
+
+const detailKeys = [
+  "open",
+  "change",
+  "turnover",
+  "pe",
+  "avgPrice",
+  "volume",
+  "amount",
+  "marketCap",
+  "floatMarketCap",
+  "amplitude",
+  "pb",
+  "volumeRatio",
+  "limitUp",
+  "limitDown",
+  "bids",
+  "asks",
+  "timestamp",
+  "board",
+  "currency",
+] as const;
+
+function serializeDetail(quote: Quote): string | null {
+  const detail: Record<string, unknown> = {};
+
+  for (const key of detailKeys) {
+    const value = quote[key];
+
+    if (value !== undefined && value !== null) {
+      detail[key] = value;
+    }
+  }
+
+  return Object.keys(detail).length > 0 ? JSON.stringify(detail) : null;
+}
+
+function parseDetail(detail: string | null): Partial<Quote> {
+  if (!detail) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(detail) as Record<string, unknown>;
+    const result: Record<string, unknown> = {};
+
+    for (const key of detailKeys) {
+      if (key in parsed) {
+        result[key] = parsed[key];
+      }
+    }
+
+    return result as Partial<Quote>;
+  } catch {
+    return {};
+  }
+}
 
 const refreshing = new Map<string, Promise<Record<string, QuoteResult>>>();
 
@@ -33,8 +91,8 @@ export function saveQuotes(quotes: Array<Quote | null | undefined>): void {
   const db = getRawDatabase();
   const statement = db.prepare(
     `INSERT INTO quote_cache (
-       code, name, now, low, high, percent, yesterday, source, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       code, name, now, low, high, percent, yesterday, source, detail, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(code) DO UPDATE SET
        name = excluded.name,
        now = excluded.now,
@@ -43,6 +101,7 @@ export function saveQuotes(quotes: Array<Quote | null | undefined>): void {
        percent = excluded.percent,
        yesterday = excluded.yesterday,
        source = excluded.source,
+       detail = excluded.detail,
        updated_at = excluded.updated_at`
   );
   const updatedAt = new Date().toISOString();
@@ -59,6 +118,7 @@ export function saveQuotes(quotes: Array<Quote | null | undefined>): void {
         quote.percent,
         quote.yesterday,
         quote.source ?? null,
+        serializeDetail(quote),
         updatedAt
       );
     }
@@ -78,7 +138,7 @@ export async function getCachedQuotes(
 
   const placeholders = codes.map((_code, index) => `$${index + 1}`).join(", ");
   const { rows } = await query<QuoteCacheRow>(
-    `SELECT code, name, now, low, high, percent, yesterday, source, updated_at
+    `SELECT code, name, now, low, high, percent, yesterday, source, detail, updated_at
      FROM quote_cache
      WHERE code IN (${placeholders})`,
     codes
@@ -96,6 +156,7 @@ export async function getCachedQuotes(
         percent: row.percent,
         yesterday: row.yesterday,
         ...(row.source ? { source: row.source } : {}),
+        ...parseDetail(row.detail),
       },
       updatedAt: row.updated_at,
     };

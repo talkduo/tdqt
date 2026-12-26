@@ -1,3 +1,8 @@
+export type OrderBookLevel = {
+  price: number | null;
+  volume: number | null;
+};
+
 export type Quote = {
   code: string;
   name: string;
@@ -7,6 +12,43 @@ export type Quote = {
   percent: number;
   yesterday: number;
   source?: string;
+  open?: number | null;
+  change?: number | null;
+  turnover?: number | null;
+  pe?: number | null;
+  avgPrice?: number | null;
+  volume?: number | null;
+  amount?: number | null;
+  marketCap?: number | null;
+  floatMarketCap?: number | null;
+  amplitude?: number | null;
+  pb?: number | null;
+  volumeRatio?: number | null;
+  limitUp?: number | null;
+  limitDown?: number | null;
+  bids?: OrderBookLevel[];
+  asks?: OrderBookLevel[];
+  timestamp?: string | null;
+  board?: string | null;
+  currency?: string | null;
+};
+
+export type IntradayPoint = {
+  time: number;
+  date: string;
+  price: number;
+  avgPrice: number;
+  volume: number;
+  amount: number;
+  prevClose: number | null;
+};
+
+export type IntradayResult = {
+  code: string;
+  days: number;
+  prevClose: number | null;
+  updatedAt: string;
+  items: IntradayPoint[];
 };
 
 export type WatchItem = {
@@ -222,6 +264,10 @@ export const api = {
     }
 
     return request(`/api/stocks/${code}/klines?${query.toString()}`);
+  },
+
+  intraday(code: string, days: 1 | 5): Promise<IntradayResult> {
+    return request(`/api/stocks/${code}/intraday?days=${days}`);
   },
 
   getMailSettings(): Promise<MailSettings> {

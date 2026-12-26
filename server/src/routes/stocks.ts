@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 
+import { fetchIntraday } from "../intraday";
 import { getCachedKlines } from "../klines";
 import {
   type KlineAdjust,
@@ -67,6 +68,23 @@ export async function stocksRoutes(app: FastifyInstance): Promise<void> {
         from: from ?? null,
         to: to ?? null,
         items,
+      };
+    }
+  );
+
+  app.get<{ Params: { code: string }; Querystring: { days?: string } }>(
+    "/api/stocks/:code/intraday",
+    async (request) => {
+      const code = normalizeStockCode(request.params.code);
+      const days = request.query.days === "5" ? 5 : 1;
+      const result = await fetchIntraday(code, days);
+
+      return {
+        code,
+        days,
+        prevClose: result.prevClose,
+        updatedAt: result.updatedAt,
+        items: result.items,
       };
     }
   );
