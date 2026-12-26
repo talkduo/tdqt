@@ -1,5 +1,6 @@
 {
   "name": "tdqt",
+  "version": "0.3.0",
   "private": true,
   "description": "TDQT (TalkDuo Quantitative Trading)",
   "workspaces": [
