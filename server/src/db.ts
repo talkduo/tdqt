@@ -21,6 +21,11 @@ export function openDatabase(): void {
   mkdirSync(path.dirname(config.sqlitePath), { recursive: true });
   database = new DatabaseSync(config.sqlitePath);
   database.exec("PRAGMA journal_mode = WAL");
+  database.exec("PRAGMA synchronous = NORMAL");
+  database.exec("PRAGMA busy_timeout = 5000");
+  database.exec("PRAGMA temp_store = MEMORY");
+  database.exec("PRAGMA cache_size = -8000");
+  database.exec("PRAGMA mmap_size = 134217728");
   database.exec("PRAGMA foreign_keys = ON");
 }
 

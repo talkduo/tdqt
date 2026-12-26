@@ -1,5 +1,6 @@
 import { evaluateAlerts } from "./alerts";
 import { query } from "./db";
+import { saveQuotes } from "./quoteCache";
 import { fetchQuotesFast, type Quote, type QuoteResult } from "./stocks";
 
 export type RealtimeQuoteItem = {
@@ -117,6 +118,12 @@ class RealtimeHub {
         const codes = codeResult.rows.map((row) => row.code);
         const quoteMap: Record<string, QuoteResult> =
           codes.length > 0 ? await fetchQuotesFast(codes) : {};
+
+        if (codes.length > 0) {
+          saveQuotes(
+            Object.values(quoteMap).map((entry) => entry.quote ?? undefined)
+          );
+        }
 
         if (hasSubscribers) {
           // 自选为空时也推送空列表，便于客户端同步外部变更（如清空自选）

@@ -112,14 +112,26 @@ function isValidQuote(stock: Quote | undefined): stock is Quote {
 export async function fetchQuote(code: string): Promise<Quote> {
   let stock: Quote | undefined;
 
+  // 优先走腾讯批量行情接口，通常百毫秒级返回；失败再回退到自动数据源
   try {
-    stock = await withTimeout(stocks.auto.getStock(code));
-  } catch (error) {
-    if (error instanceof StockUpstreamError) {
-      throw error;
-    }
+    const batch = await withTimeout(stocks.tencent.getStocks([code]), 3500);
+    stock = (batch || []).find(
+      (item) => item.code === code && isValidQuote(item)
+    );
+  } catch {
+    stock = undefined;
+  }
 
-    throw new StockUpstreamError("行情数据源暂时不可用，请稍后重试");
+  if (!stock) {
+    try {
+      stock = await withTimeout(stocks.auto.getStock(code), 10000);
+    } catch (error) {
+      if (error instanceof StockUpstreamError) {
+        throw error;
+      }
+
+      throw new StockUpstreamError("行情数据源暂时不可用，请稍后重试");
+    }
   }
 
   if (!isValidQuote(stock)) {

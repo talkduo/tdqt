@@ -1,13 +1,9 @@
 import type { FastifyInstance } from "fastify";
 
 import { query } from "../db";
+import { getCachedQuotes, refreshQuotesAndCache, saveQuotes } from "../quoteCache";
 import { realtimeHub } from "../realtime";
-import {
-  fetchQuote,
-  fetchQuotesFast,
-  normalizeStockCode,
-  StockInputError,
-} from "../stocks";
+import { fetchQuote, normalizeStockCode, StockInputError } from "../stocks";
 
 type WatchRow = {
   id: number;
@@ -21,21 +17,43 @@ type AddBody = {
   code?: unknown;
 };
 
+const quoteFreshMs = 3000;
+
 export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/watchlist", async () => {
     const { rows } = await query<WatchRow>(
       "SELECT id, code, name, market, created_at FROM watchlist_items ORDER BY id ASC"
     );
+    const codes = rows.map((row) => row.code);
 
-    const quoteMap = await fetchQuotesFast(rows.map((row) => row.code));
+    // 列表直接从 SQLite 读取缓存行情，避免等待上游接口阻塞页面加载
+    const cached = await getCachedQuotes(codes);
+    const now = Date.now();
+    const needRefresh = rows.some((row) => {
+      const entry = cached[row.code];
+
+      if (!entry) {
+        return true;
+      }
+
+      const updatedAt = Date.parse(entry.updatedAt);
+      return !Number.isFinite(updatedAt) || now - updatedAt > quoteFreshMs;
+    });
+
+    if (needRefresh && codes.length > 0) {
+      void refreshQuotesAndCache(codes).catch(() => {
+        // 后台刷新失败时保留已有缓存
+      });
+      realtimeHub.kick();
+    }
 
     const items = await Promise.all(
       rows.map(async (row) => {
-        const result = quoteMap[row.code];
+        const entry = cached[row.code];
         let name = row.name;
 
-        if (result?.quote && result.quote.name !== row.name) {
-          name = result.quote.name;
+        if (entry?.quote.name && entry.quote.name !== row.name) {
+          name = entry.quote.name;
           await query("UPDATE watchlist_items SET name = $1 WHERE id = $2", [
             name,
             row.id,
@@ -48,8 +66,8 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
           name,
           market: row.market,
           createdAt: row.created_at,
-          quote: result?.quote ?? null,
-          error: result?.error ?? null,
+          quote: entry?.quote ?? null,
+          error: null,
         };
       })
     );
@@ -79,6 +97,8 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
        RETURNING id, code, name, market, created_at`,
       [code, quote.name, code.slice(0, 2)]
     );
+
+    saveQuotes([quote]);
 
     const row = rows[0];
 
@@ -122,4 +142,5 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
       return { ok: true };
     }
   );
+
 }
