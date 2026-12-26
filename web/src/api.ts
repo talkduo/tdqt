@@ -94,6 +94,7 @@ export type AiSettings = {
   baseUrl: string;
   model: string;
   hasApiKey: boolean;
+  apiKeyMask: string;
   configured: boolean;
 };
 

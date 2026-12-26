@@ -85,6 +85,7 @@ export function SettingsPage() {
   const [aiBaseUrl, setAiBaseUrl] = useState("");
   const [aiModel, setAiModel] = useState("");
   const [aiKey, setAiKey] = useState("");
+  const [aiKeyMask, setAiKeyMask] = useState("");
   const [aiHasKey, setAiHasKey] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [aiSaving, setAiSaving] = useState(false);
@@ -97,6 +98,8 @@ export function SettingsPage() {
       setAiBaseUrl(settings.baseUrl);
       setAiModel(settings.model);
       setAiHasKey(settings.hasApiKey);
+      setAiKeyMask(settings.apiKeyMask || "");
+      setAiKey(settings.apiKeyMask || "");
       setAiConfigured(settings.configured);
     } catch (error) {
       setAiMessage({
@@ -226,17 +229,19 @@ export function SettingsPage() {
     setAiMessage(null);
 
     try {
+      const keyInput = aiKey.trim();
       const saved = await api.saveAiSettings({
         baseUrl: aiBaseUrl,
-        apiKey: aiKey.trim() || undefined,
+        apiKey: keyInput && !/^\*+$/.test(keyInput) ? keyInput : undefined,
         model: aiModel,
       });
 
       setAiBaseUrl(saved.baseUrl);
       setAiModel(saved.model);
       setAiHasKey(saved.hasApiKey);
+      setAiKeyMask(saved.apiKeyMask || "");
       setAiConfigured(saved.configured);
-      setAiKey("");
+      setAiKey(saved.apiKeyMask || "");
       setAiMessage({ type: "ok", text: saved.message || "AI 接口配置已保存" });
     } catch (error) {
       setAiMessage({
@@ -348,13 +353,18 @@ export function SettingsPage() {
             <label className="field field-wide">
               <span>API Key</span>
               <input
-                type="password"
+                type="text"
                 value={aiKey}
                 onChange={(event) => setAiKey(event.target.value)}
+                onFocus={(event) => {
+                  if (aiHasKey && aiKey === aiKeyMask) {
+                    event.currentTarget.select();
+                  }
+                }}
                 placeholder={
-                  aiHasKey ? "已保存，留空表示不修改" : "请输入 API Key"
+                  aiHasKey ? "已保存，重新输入可修改" : "请输入 API Key"
                 }
-                autoComplete="new-password"
+                autoComplete="off"
                 spellCheck={false}
               />
             </label>

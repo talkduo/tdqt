@@ -22,6 +22,8 @@ type AiSettingsBody = {
   model?: unknown;
 };
 
+const MASKED_API_KEY = "************";
+
 function serializeSettings(settings: {
   baseUrl: string;
   apiKey: string;
@@ -31,6 +33,7 @@ function serializeSettings(settings: {
     baseUrl: settings.baseUrl,
     model: settings.model,
     hasApiKey: Boolean(settings.apiKey),
+    apiKeyMask: settings.apiKey ? MASKED_API_KEY : "",
     configured: isAiConfigured(settings),
   };
 }
@@ -70,7 +73,11 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       throw new StockInputError("请填写模型名称，例如 gpt-4o-mini");
     }
 
-    const apiKey = apiKeyInput || existing.apiKey;
+    // 前端回显的多个 * 或全是 * 的输入视为未修改密钥
+    const apiKey =
+      apiKeyInput && !/^\*+$/.test(apiKeyInput)
+        ? apiKeyInput
+        : existing.apiKey;
 
     if (!apiKey) {
       throw new StockInputError("请填写 API Key");
