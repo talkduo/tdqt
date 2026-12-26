@@ -13,9 +13,13 @@ import {
   type SearchTaskEvent,
   type SearchTaskSummary,
 } from "./api";
+import { SearchKlinePanel } from "./SearchKlinePanel";
+
+type Theme = "light" | "dark";
 
 type SearchPageProps = {
   existingCodes: string[];
+  theme: Theme;
   onWatchAdded: () => void;
   onOpenSettings: () => void;
 };
@@ -94,6 +98,41 @@ function PlusIcon() {
   );
 }
 
+function TrashIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 7h16M9 7V5h6v2M7 7l1 13h8l1-13M10 11v6M14 11v6" />
+    </svg>
+  );
+}
+
+function ChartIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4v3M7 17v3M7 7h0M7 7v10M7 7a1.5 1.5 0 0 1 3 0v10a1.5 1.5 0 0 1-3 0M17 2v4M17 16v4M17 6v10M17 6a1.5 1.5 0 0 1 3 0v10a1.5 1.5 0 0 1-3 0" />
+    </svg>
+  );
+}
+
 function CheckIcon() {
   return (
     <svg
@@ -114,6 +153,7 @@ function CheckIcon() {
 
 export function SearchPage({
   existingCodes,
+  theme,
   onWatchAdded,
   onOpenSettings,
 }: SearchPageProps) {
@@ -126,7 +166,7 @@ export function SearchPage({
   const [addedCodes, setAddedCodes] = useState<Set<string>>(new Set());
   const [addingCode, setAddingCode] = useState<string | null>(null);
   const [freshCodes, setFreshCodes] = useState<Set<string>>(new Set());
-  const [tasksLoading, setTasksLoading] = useState(true);
+  const [previewCode, setPreviewCode] = useState<string | null>(null);
 
   const taskRef = useRef<SearchTask | null>(null);
   const activeTaskIdRef = useRef<string | null>(null);
@@ -139,6 +179,10 @@ export function SearchPage({
   const hasNotes = Boolean(
     task?.items.some((item) => Boolean(item.note && item.note.trim()))
   );
+  const previewItem =
+    previewCode && task
+      ? (task.items.find((item) => item.code === previewCode) ?? null)
+      : null;
 
   useEffect(() => {
     try {
@@ -171,8 +215,6 @@ export function SearchPage({
       setTasks(response.tasks);
     } catch {
       // 列表刷新失败时保留现有记录
-    } finally {
-      setTasksLoading(false);
     }
   }, []);
 
@@ -406,10 +448,6 @@ export function SearchPage({
         if (!cancelled) {
           setError("加载检索记录失败，请稍后重试");
         }
-      } finally {
-        if (!cancelled) {
-          setTasksLoading(false);
-        }
       }
     };
 
@@ -446,6 +484,7 @@ export function SearchPage({
       const response = await api.createSearchTask(queryText, taskId);
       activeTaskIdRef.current = response.task.id;
       setFreshCodes(new Set());
+      setPreviewCode(null);
       setQuery(queryText);
       updateTask(response.task);
 
@@ -479,7 +518,9 @@ export function SearchPage({
       return;
     }
 
-    void startTask(text);
+    const current = taskRef.current;
+    const existingId = current && current.query === text ? current.id : undefined;
+    void startTask(text, existingId);
   }
 
   async function handleDeleteTask(id: string) {
@@ -635,10 +676,12 @@ export function SearchPage({
             {addError && <span className="form-message error">{addError}</span>}
             <button
               type="button"
-              className="text-btn search-delete-current"
+              className="search-add-icon search-delete-current"
+              title="删除当前检索记录"
+              aria-label="删除当前检索记录"
               onClick={() => void handleDeleteTask(task.id)}
             >
-              删除记录
+              <TrashIcon />
             </button>
           </div>
 
@@ -681,12 +724,17 @@ export function SearchPage({
                     }`}
                     key={`${task.id}-${item.code}`}
                   >
-                    <div className="search-stock-cell">
-                      <div className="search-stock-name">
+                    <button
+                      type="button"
+                      className="search-stock-cell search-stock-button"
+                      title="查看K线"
+                      onClick={() => setPreviewCode(item.code)}
+                    >
+                      <span className="search-stock-name">
                         {item.name || item.code}
-                      </div>
-                      <div className="search-stock-code">{item.code}</div>
-                    </div>
+                      </span>
+                      <span className="search-stock-code">{item.code}</span>
+                    </button>
                     <span className="search-col-num">
                       {formatPrice(item.price)}
                     </span>
@@ -706,6 +754,15 @@ export function SearchPage({
                       <span className="match-note">{item.note}</span>
                     )}
                     <span className="search-col-action">
+                      <button
+                        type="button"
+                        className="search-add-icon search-chart-icon"
+                        title="查看K线"
+                        aria-label={`查看 ${item.code} 的K线`}
+                        onClick={() => setPreviewCode(item.code)}
+                      >
+                        <ChartIcon />
+                      </button>
                       <button
                         type="button"
                         className={`search-add-icon${inWatch ? " added" : ""}`}
@@ -735,67 +792,15 @@ export function SearchPage({
         </section>
       )}
 
-      <section className="settings-section search-history-section">
-        <div className="section-head">
-          <h2>检索历史</h2>
-          <span className="section-hint">
-            {tasksLoading
-              ? "正在加载..."
-              : `共 ${tasks.length} 条记录，可打开、覆盖执行或删除`}
-          </span>
-        </div>
-
-        {tasks.length === 0 && !tasksLoading && (
-          <div className="settings-empty">暂无检索历史</div>
-        )}
-
-        {tasks.length > 0 && (
-          <div className="search-history-list">
-            {tasks.map((item) => (
-              <div
-                className={`search-history-row${
-                  task?.id === item.id ? " active" : ""
-                }`}
-                key={item.id}
-              >
-                <button
-                  type="button"
-                  className="search-history-main"
-                  onClick={() => void openTask(item.id)}
-                  title="打开该检索任务"
-                >
-                  <span className="search-history-query">{item.query}</span>
-                  <span className="search-history-meta">
-                    {item.status === "running"
-                      ? `进行中${item.stage ? ` · ${item.stage}` : ""}`
-                      : item.status === "error"
-                        ? `失败${item.error ? ` · ${item.error}` : ""}`
-                        : `完成 · ${item.itemCount} 只`}{" "}
-                    · {formatTime(item.updatedAt)}
-                  </span>
-                </button>
-                <div className="search-history-actions">
-                  <button
-                    type="button"
-                    className="text-btn"
-                    title="使用相同需求覆盖执行该记录"
-                    onClick={() => void startTask(item.query, item.id)}
-                  >
-                    覆盖
-                  </button>
-                  <button
-                    type="button"
-                    className="text-btn"
-                    onClick={() => void handleDeleteTask(item.id)}
-                  >
-                    删除
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      {previewItem && task && (
+        <SearchKlinePanel
+          item={previewItem}
+          items={task.items}
+          theme={theme}
+          onSelect={(next) => setPreviewCode(next.code)}
+          onClose={() => setPreviewCode(null)}
+        />
+      )}
     </div>
   );
 }

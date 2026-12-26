@@ -1563,7 +1563,7 @@ body.resizing {
     minmax(76px, 0.8fr)
     minmax(86px, 0.9fr)
     minmax(140px, 2fr)
-    52px;
+    68px;
   gap: 12px;
   align-items: center;
   padding: 10px 4px;
@@ -1579,7 +1579,7 @@ body.resizing {
     minmax(80px, 0.8fr)
     minmax(80px, 0.8fr)
     minmax(90px, 0.9fr)
-    52px;
+    68px;
 }
 
 .search-head-row {
@@ -1591,6 +1591,23 @@ body.resizing {
 
 .search-stock-cell {
   min-width: 0;
+}
+
+.search-stock-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.search-stock-button:hover .search-stock-name {
+  text-decoration: underline;
 }
 
 .search-stock-name {
@@ -1619,6 +1636,7 @@ body.resizing {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
 }
 
 .search-add-icon {
@@ -1860,60 +1878,6 @@ body.resizing {
   margin-left: auto;
 }
 
-.search-history-list {
-  border-top: 1px solid var(--border);
-}
-
-.search-history-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 4px;
-  border-bottom: 1px solid var(--border);
-}
-
-.search-history-row.active {
-  background: var(--active);
-}
-
-.search-history-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 4px;
-  color: var(--text);
-  text-align: left;
-  background: none;
-  border: none;
-  cursor: pointer;
-}
-
-.search-history-query {
-  font-family: var(--font-sans);
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.search-history-meta {
-  font-size: 10px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.search-history-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-/* 检索结果行流式生成动画：边缘轮廓逐渐显现 */
 .search-row {
   position: relative;
 }
@@ -1959,4 +1923,98 @@ body.resizing {
     opacity: 0;
     clip-path: inset(0 0 0 0);
   }
+}
+
+
+/* 检索页 K线预览层 */
+.search-kline-overlay {
+  position: fixed;
+  top: 40px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.search-kline-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.search-kline-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.search-kline-title strong {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.search-kline-code {
+  color: var(--muted);
+}
+
+.search-kline-price {
+  color: var(--text);
+}
+
+.search-kline-percent.up {
+  color: var(--up);
+}
+
+.search-kline-percent.down {
+  color: var(--down);
+}
+
+.search-kline-percent.flat {
+  color: var(--muted);
+}
+
+.search-kline-nav,
+.search-kline-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-kline-controls {
+  margin-left: auto;
+}
+
+.search-kline-count {
+  min-width: 48px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.search-kline-nav .text-btn:disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.45;
+}
+
+.search-kline-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 4px;
 }

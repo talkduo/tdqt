@@ -129,6 +129,28 @@ function formatTickMark(time: Time, tickMarkType: TickMarkType): string {
   return date;
 }
 
+const defaultBarSpacing = 8;
+const minPreferredSpacing = 1.6;
+const maxPreferredSpacing = 12;
+
+function resolveBarSpacing(chart: IChartApi, plotWidth: number): number {
+  const visibleRange = chart.timeScale().getVisibleLogicalRange();
+
+  if (visibleRange && visibleRange.to > visibleRange.from) {
+    const spacing = plotWidth / (visibleRange.to - visibleRange.from);
+
+    if (
+      Number.isFinite(spacing) &&
+      spacing >= minPreferredSpacing &&
+      spacing <= maxPreferredSpacing
+    ) {
+      return spacing;
+    }
+  }
+
+  return defaultBarSpacing;
+}
+
 function applyVisibleRange(
   chart: IChartApi,
   rows: CandlePoint[],
@@ -141,12 +163,16 @@ function applyVisibleRange(
   }
 
   const timeScale = chart.timeScale();
+  const plotWidth = Math.max(120, timeScale.width() || 800);
+  const spacing = resolveBarSpacing(chart, plotWidth);
+  const targetBars = Math.max(12, Math.floor(plotWidth / spacing));
 
   if (realtime) {
-    const count = Math.min(rows.length, 60);
+    const lastIndex = rows.length - 1;
+    // 固定蜡烛像素宽度；历史不足时左侧留空，避免少数 K 线被放大铺满
     timeScale.setVisibleLogicalRange({
-      from: Math.max(0, rows.length - count),
-      to: rows.length - 1 + 2,
+      from: lastIndex - targetBars + 1,
+      to: lastIndex + 1,
     });
     return;
   }
@@ -172,7 +198,19 @@ function applyVisibleRange(
       return;
     }
 
-    timeScale.setVisibleLogicalRange({ from: first, to: last + 1 });
+    const rangeBars = last - first + 1;
+
+    if (rangeBars > targetBars) {
+      // 所选区间内 K 线超过当前可视容量时完整展示该区间
+      timeScale.setVisibleLogicalRange({ from: first, to: last + 1 });
+    } else {
+      // 区间 K 线偏少时向左补充历史，保持与切换前一致的蜡烛宽度
+      timeScale.setVisibleLogicalRange({
+        from: last - targetBars + 1,
+        to: last + 1,
+      });
+    }
+
     return;
   }
 

@@ -1008,6 +1008,7 @@ export default function App() {
       <div className={`page-host${view === "search" ? "" : " page-hidden"}`}>
         <SearchPage
           existingCodes={items.map((item) => item.code)}
+          theme={theme}
           onWatchAdded={() => {
             void loadWatchlist();
             void loadAlertState();

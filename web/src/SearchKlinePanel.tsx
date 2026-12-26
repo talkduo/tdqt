@@ -1,0 +1,230 @@
+import { useEffect, useState } from "react";
+
+import { api, type AiSearchItem, type Kline } from "./api";
+import { CandleChart } from "./CandleChart";
+
+type Theme = "light" | "dark";
+type KlinePeriod = "day" | "week" | "month";
+type RangeKey = "realtime" | "1M" | "3M" | "6M" | "1Y";
+
+type Props = {
+  item: AiSearchItem;
+  items: AiSearchItem[];
+  theme: Theme;
+  onSelect: (item: AiSearchItem) => void;
+  onClose: () => void;
+};
+
+const periodOptions: Array<{ value: KlinePeriod; label: string }> = [
+  { value: "day", label: "日K" },
+  { value: "week", label: "周K" },
+  { value: "month", label: "月K" },
+];
+
+const rangeOptions: Array<{ value: RangeKey; label: string }> = [
+  { value: "realtime", label: "实时" },
+  { value: "1M", label: "近1月" },
+  { value: "3M", label: "近3月" },
+  { value: "6M", label: "近6月" },
+  { value: "1Y", label: "近1年" },
+];
+
+const rangeMonths: Record<Exclude<RangeKey, "realtime">, number> = {
+  "1M": 1,
+  "3M": 3,
+  "6M": 6,
+  "1Y": 12,
+};
+
+function toDateInput(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function quickRange(key: Exclude<RangeKey, "realtime">): {
+  from: string;
+  to: string;
+} {
+  const to = new Date();
+  const from = new Date(to);
+  const day = from.getDate();
+
+  from.setDate(1);
+  from.setMonth(from.getMonth() - rangeMonths[key]);
+
+  const lastDay = new Date(
+    from.getFullYear(),
+    from.getMonth() + 1,
+    0
+  ).getDate();
+  from.setDate(Math.min(day, lastDay));
+
+  return { from: toDateInput(from), to: toDateInput(to) };
+}
+
+function formatPrice(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  return value.toFixed(value < 10 ? 3 : 2);
+}
+
+function formatPercent(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+export function SearchKlinePanel({
+  item,
+  items,
+  theme,
+  onSelect,
+  onClose,
+}: Props) {
+  const [period, setPeriod] = useState<KlinePeriod>("day");
+  const [rangeKey, setRangeKey] = useState<RangeKey>("realtime");
+  const [rows, setRows] = useState<Kline[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRows([]);
+    setLoading(true);
+    setError(null);
+
+    api
+      .klines(item.code, { period, full: true })
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+
+        setRows(result.items ?? []);
+        setLoading(false);
+      })
+      .catch((requestError) => {
+        if (cancelled) {
+          return;
+        }
+
+        setError(
+          requestError instanceof Error ? requestError.message : "K线加载失败"
+        );
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item.code, period]);
+
+  const index = items.findIndex((entry) => entry.code === item.code);
+  const periodLabel =
+    periodOptions.find((option) => option.value === period)?.label ?? "日K";
+  const quick = rangeKey === "realtime" ? null : quickRange(rangeKey);
+  const direction =
+    item.percent === null || !Number.isFinite(item.percent) || item.percent === 0
+      ? "flat"
+      : item.percent > 0
+        ? "up"
+        : "down";
+
+  return (
+    <div className="search-kline-overlay" role="dialog" aria-label="K线预览">
+      <div className="search-kline-head">
+        <div className="search-kline-title">
+          <strong>{item.name || item.code}</strong>
+          <span className="search-kline-code">{item.code}</span>
+          <span className="search-kline-price">{formatPrice(item.price)}</span>
+          <span className={`search-kline-percent ${direction}`}>
+            {formatPercent(item.percent)}
+          </span>
+        </div>
+
+        <div className="search-kline-nav">
+          <button
+            type="button"
+            className="text-btn"
+            disabled={index <= 0}
+            onClick={() => {
+              const previous = items[index - 1];
+              if (previous) {
+                onSelect(previous);
+              }
+            }}
+          >
+            上一个
+          </button>
+          <span className="search-kline-count">
+            {index >= 0 ? `${index + 1} / ${items.length}` : "--"}
+          </span>
+          <button
+            type="button"
+            className="text-btn"
+            disabled={index < 0 || index >= items.length - 1}
+            onClick={() => {
+              const next = items[index + 1];
+              if (next) {
+                onSelect(next);
+              }
+            }}
+          >
+            下一个
+          </button>
+        </div>
+
+        <div className="search-kline-controls">
+          <div className="segmented">
+            {periodOptions.map((option) => (
+              <button
+                type="button"
+                key={option.value}
+                className={period === option.value ? "active" : ""}
+                onClick={() => setPeriod(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="segmented">
+            {rangeOptions.map((option) => (
+              <button
+                type="button"
+                key={option.value}
+                className={rangeKey === option.value ? "active" : ""}
+                onClick={() => setRangeKey(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="text-btn" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+
+      <div className="search-kline-body">
+        <CandleChart
+          data={rows}
+          loading={loading}
+          error={error}
+          periodLabel={periodLabel}
+          theme={theme}
+          viewKey={`search|${item.code}|${period}|${rangeKey}`}
+          liveQuote={null}
+          rangeStart={quick?.from ?? null}
+          rangeEnd={quick?.to ?? null}
+          realtime={rangeKey === "realtime"}
+        />
+      </div>
+    </div>
+  );
+}
