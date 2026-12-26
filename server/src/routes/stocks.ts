@@ -13,6 +13,7 @@ type KlineQuerystring = {
   adjust?: string;
   from?: string;
   to?: string;
+  full?: string;
 };
 
 const periods: KlinePeriod[] = ["day", "week", "month"];
@@ -48,8 +49,9 @@ export async function stocksRoutes(app: FastifyInstance): Promise<void> {
         throw new StockInputError("复权方式仅支持 none、qfq、hfq");
       }
 
-      const from = parseDate(query.from, "开始日期");
-      const to = parseDate(query.to, "结束日期");
+      const full = query.full === "1" || query.full === "true";
+      const from = full ? undefined : parseDate(query.from, "开始日期");
+      const to = full ? undefined : parseDate(query.to, "结束日期");
 
       if (from && to && from > to) {
         throw new StockInputError("开始日期不能晚于结束日期");
@@ -61,6 +63,7 @@ export async function stocksRoutes(app: FastifyInstance): Promise<void> {
         code,
         period,
         adjust,
+        full,
         from: from ?? null,
         to: to ?? null,
         items,

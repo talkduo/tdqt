@@ -38,6 +38,41 @@ function percentClass(value: number | null): string {
   return value > 0 ? "up" : "down";
 }
 
+function PlusIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20 6L9 17l-5-5" />
+    </svg>
+  );
+}
+
 export function SearchPage({
   existingCodes,
   onWatchAdded,
@@ -52,6 +87,9 @@ export function SearchPage({
   const [addError, setAddError] = useState<string | null>(null);
 
   const watchSet = new Set<string>([...existingCodes, ...addedCodes]);
+  const hasNotes = Boolean(
+    result?.items.some((item) => Boolean(item.note && item.note.trim()))
+  );
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -191,82 +229,90 @@ export function SearchPage({
       </section>
 
       {result && (
-        <>
-          <section className="settings-section">
-            <div className="section-head">
-              <h2>AI 回答</h2>
-              {result.steps.length > 0 && (
-                <span className="section-hint">
-                  已调用接口：
-                  {result.steps
-                    .map((step) => `${step.tool}（${step.summary}）`)
-                    .join("；")}
-                </span>
-              )}
-            </div>
-            <div className="ai-answer">{result.answer}</div>
-          </section>
+        <section className="settings-section search-results-section">
+          <div className="section-head">
+            <h2>匹配股票</h2>
+            <span className="section-hint">共 {result.items.length} 只</span>
+            {addError && (
+              <span className="form-message error">{addError}</span>
+            )}
+          </div>
 
-          <section className="settings-section">
-            <div className="section-head">
-              <h2>匹配股票</h2>
-              <span className="section-hint">
-                共 {result.items.length} 只，可直接加入自选
-              </span>
-              {addError && (
-                <span className="form-message error">{addError}</span>
-              )}
-            </div>
+          {result.items.length === 0 ? (
+            <div className="settings-empty">未找到匹配的股票</div>
+          ) : (
+            <div className="search-list">
+              <div
+                className={`search-row search-head-row${
+                  hasNotes ? "" : " no-note"
+                }`}
+              >
+                <span>股票</span>
+                <span className="search-col-num">最新价</span>
+                <span className="search-col-num">涨跌幅</span>
+                <span className="search-col-num">近60日</span>
+                {hasNotes && <span>匹配说明</span>}
+                <span className="search-col-action">操作</span>
+              </div>
 
-            {result.items.length === 0 ? (
-              <div className="settings-empty">AI 未返回具体股票列表</div>
-            ) : (
-              <div className="flat-table search-table">
-                <div className="flat-row flat-head-row">
-                  <span>代码</span>
-                  <span>名称</span>
-                  <span>最新价</span>
-                  <span>涨跌幅</span>
-                  <span>近60日</span>
-                  <span>匹配说明</span>
-                  <span>操作</span>
-                </div>
-                {result.items.map((item) => {
-                  const inWatch = watchSet.has(item.code);
+              {result.items.map((item) => {
+                const inWatch = watchSet.has(item.code);
 
-                  return (
-                    <div className="flat-row" key={item.code}>
-                      <span>{item.code}</span>
-                      <span>{item.name}</span>
-                      <span>{formatPrice(item.price)}</span>
-                      <span className={percentClass(item.percent)}>
-                        {formatPercent(item.percent)}
-                      </span>
-                      <span className={percentClass(item.change60d)}>
-                        {formatPercent(item.change60d)}
-                      </span>
-                      <span className="match-note">{item.note || "--"}</span>
-                      <span className="row-actions">
-                        <button
-                          type="button"
-                          className="text-btn"
-                          disabled={inWatch || addingCode === item.code}
-                          onClick={() => void handleAdd(item)}
-                        >
-                          {inWatch
-                            ? "已自选"
+                return (
+                  <div
+                    className={`search-row${hasNotes ? "" : " no-note"}`}
+                    key={item.code}
+                  >
+                    <div className="search-stock-cell">
+                      <div className="search-stock-name">
+                        {item.name || item.code}
+                      </div>
+                      <div className="search-stock-code">{item.code}</div>
+                    </div>
+                    <span className="search-col-num">
+                      {formatPrice(item.price)}
+                    </span>
+                    <span
+                      className={`search-col-num ${percentClass(item.percent)}`}
+                    >
+                      {formatPercent(item.percent)}
+                    </span>
+                    <span
+                      className={`search-col-num ${percentClass(
+                        item.change60d
+                      )}`}
+                    >
+                      {formatPercent(item.change60d)}
+                    </span>
+                    {hasNotes && (
+                      <span className="match-note">{item.note}</span>
+                    )}
+                    <span className="search-col-action">
+                      <button
+                        type="button"
+                        className={`search-add-icon${inWatch ? " added" : ""}`}
+                        disabled={inWatch || addingCode === item.code}
+                        title={
+                          inWatch
+                            ? "已在自选"
                             : addingCode === item.code
                               ? "添加中"
-                              : "添加自选"}
-                        </button>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </>
+                              : "添加自选"
+                        }
+                        aria-label={
+                          inWatch ? `${item.code} 已在自选` : `添加 ${item.code} 到自选`
+                        }
+                        onClick={() => void handleAdd(item)}
+                      >
+                        {inWatch ? <CheckIcon /> : <PlusIcon />}
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

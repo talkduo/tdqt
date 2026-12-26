@@ -149,6 +149,7 @@ export type KlineResult = {
   code: string;
   period: string;
   adjust: string;
+  full?: boolean;
   from: string | null;
   to: string | null;
   items: Kline[];
@@ -193,10 +194,20 @@ export const api = {
 
   klines(
     code: string,
-    params: { period: string; from?: string; to?: string; adjust?: string }
+    params: {
+      period: string;
+      from?: string;
+      to?: string;
+      adjust?: string;
+      full?: boolean;
+    }
   ): Promise<KlineResult> {
     const query = new URLSearchParams();
     query.set("period", params.period);
+
+    if (params.full) {
+      query.set("full", "1");
+    }
 
     if (params.from) {
       query.set("from", params.from);

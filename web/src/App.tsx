@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 
 import {
   api,
@@ -15,7 +15,7 @@ import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 
 type Period = "day" | "week" | "month";
-type RangeKey = "1M" | "3M" | "6M" | "1Y" | "custom";
+type RangeKey = "realtime" | "1M" | "3M" | "6M" | "1Y" | "custom";
 type Theme = "light" | "dark";
 type StreamState = "connecting" | "live" | "reconnecting";
 type View = "market" | "search" | "settings";
@@ -27,6 +27,7 @@ const periodOptions: Array<{ value: Period; label: string }> = [
 ];
 
 const rangeOptions: Array<{ value: RangeKey; label: string }> = [
+  { value: "realtime", label: "实时" },
   { value: "1M", label: "近1月" },
   { value: "3M", label: "近3月" },
   { value: "6M", label: "近6月" },
@@ -34,7 +35,7 @@ const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "custom", label: "自定义" },
 ];
 
-const rangeMonths: Record<Exclude<RangeKey, "custom">, number> = {
+const rangeMonths: Record<Exclude<RangeKey, "custom" | "realtime">, number> = {
   "1M": 1,
   "3M": 3,
   "6M": 6,
@@ -48,7 +49,7 @@ function toDateInput(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function quickRange(key: Exclude<RangeKey, "custom">): {
+function quickRange(key: Exclude<RangeKey, "custom" | "realtime">): {
   from: string;
   to: string;
 } {
@@ -116,6 +117,27 @@ function getInitialSelected(): string {
   }
 }
 
+function getInitialLeftWidth(): number {
+  try {
+    const saved = Number(window.localStorage.getItem("tdqt.leftWidth"));
+    if (Number.isFinite(saved) && saved >= 200 && saved <= 560) {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return 300;
+}
+
+function getInitialLeftCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem("tdqt.leftCollapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 function getInitialTheme(): Theme {
   try {
     const saved = window.localStorage.getItem("tdqt.theme");
@@ -138,6 +160,8 @@ export default function App() {
   } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [items, setItems] = useState<WatchItem[]>([]);
+  const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
+  const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -178,6 +202,25 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tdqt.leftWidth", String(leftWidth));
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [leftWidth]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "tdqt.leftCollapsed",
+        leftCollapsed ? "1" : "0"
+      );
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [leftCollapsed]);
 
   const loadWatchlist = useCallback(async (silent = false) => {
     if (!silent) {
@@ -407,36 +450,34 @@ export default function App() {
     setKlinesError(null);
   }, [selectedCode]);
 
+  const klinesRef = useRef<Kline[]>([]);
+
+  useEffect(() => {
+    klinesRef.current = klines;
+  }, [klines]);
+
   useEffect(() => {
     if (!selectedCode) {
       setKlines([]);
+      klinesRef.current = [];
       setKlinesLoading(false);
       setKlinesError(null);
       return;
     }
 
-    const range = rangeKey === "custom" ? customApplied : quickRange(rangeKey);
-
-    if (!range.from || !range.to) {
-      setKlines([]);
-      setKlinesError("请选择开始日期和结束日期");
-      return;
-    }
-
-    if (range.from > range.to) {
-      setKlines([]);
-      setKlinesError("开始日期不能晚于结束日期");
-      return;
-    }
-
     let cancelled = false;
+    setKlines([]);
+    klinesRef.current = [];
+    setKlineCode("");
     setKlinesLoading(true);
     setKlinesError(null);
 
+    // 首次加载该股票/周期的全部历史 K 线（后端 SQLite 本地缓存），前端只拉一次
     api
-      .klines(selectedCode, { period, from: range.from, to: range.to })
+      .klines(selectedCode, { period, full: true })
       .then((response) => {
         if (!cancelled) {
+          klinesRef.current = response.items;
           setKlines(response.items);
           setKlineCode(selectedCode);
         }
@@ -456,37 +497,93 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedCode, period, rangeKey, customApplied]);
+  }, [selectedCode, period]);
 
   useEffect(() => {
     if (!selectedCode) {
       return;
     }
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") {
+    let cancelled = false;
+
+    const syncLatest = () => {
+      if (cancelled || document.visibilityState === "hidden") {
         return;
       }
 
-      const range = rangeKey === "custom" ? customApplied : quickRange(rangeKey);
+      const rows = klinesRef.current;
 
-      if (!range.from || !range.to || range.from > range.to) {
+      if (rows.length === 0) {
         return;
       }
 
+      const lastDate = rows[rows.length - 1].date;
+      const fromDate = new Date(`${lastDate}T00:00:00`);
+      fromDate.setDate(fromDate.getDate() - 10);
+
+      // 增量同步最近交易日，合并进本地全量历史，不触发全量重复请求
       api
-        .klines(selectedCode, { period, from: range.from, to: range.to })
+        .klines(selectedCode, {
+          period,
+          from: toDateInput(fromDate),
+          to: toDateInput(new Date()),
+        })
         .then((response) => {
-          setKlines(response.items);
+          if (cancelled || response.items.length === 0) {
+            return;
+          }
+
+          const mergedMap = new Map(
+            klinesRef.current.map((row) => [row.date, row])
+          );
+
+          for (const row of response.items) {
+            mergedMap.set(row.date, row);
+          }
+
+          const merged = [...mergedMap.values()].sort((left, right) =>
+            left.date.localeCompare(right.date)
+          );
+          klinesRef.current = merged;
+          setKlines(merged);
           setKlineCode(selectedCode);
         })
         .catch(() => {
           // 静默同步失败时保留当前图表数据
         });
-    }, 15000);
+    };
 
-    return () => window.clearInterval(timer);
-  }, [selectedCode, period, rangeKey, customApplied]);
+    const timer = window.setInterval(syncLatest, 15000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selectedCode, period]);
+
+  function handleLeftResizeStart(event: ReactMouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = leftWidth;
+
+    const handleMove = (moveEvent: MouseEvent) => {
+      const next = Math.min(
+        560,
+        Math.max(200, startWidth + moveEvent.clientX - startX)
+      );
+      setLeftWidth(next);
+    };
+
+    const handleUp = () => {
+      document.removeEventListener("mousemove", handleMove);
+      document.removeEventListener("mouseup", handleUp);
+      document.body.classList.remove("resizing");
+    };
+
+    document.body.classList.add("resizing");
+    document.addEventListener("mousemove", handleMove);
+    document.addEventListener("mouseup", handleUp);
+  }
 
   async function handleAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -646,9 +743,14 @@ export default function App() {
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "";
   const currentRange =
-    rangeKey === "custom" ? customApplied : quickRange(rangeKey);
-  const includeToday = currentRange.to >= toDateInput(new Date());
-  const viewKey = `${selectedCode}|${period}|${currentRange.from}|${currentRange.to}`;
+    rangeKey === "custom"
+      ? customApplied
+      : rangeKey === "realtime"
+        ? quickRange("3M")
+        : quickRange(rangeKey);
+  const rangeStart = rangeKey === "realtime" ? null : currentRange.from;
+  const rangeEnd = rangeKey === "realtime" ? null : currentRange.to;
+  const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
   const selectedAlerts = alerts.filter((rule) => rule.code === selectedCode);
   const alertCodes = new Set(
     alerts.filter((rule) => rule.enabled).map((rule) => rule.code)
@@ -743,11 +845,67 @@ export default function App() {
           onOpenSettings={() => setView("settings")}
         />
       ) : (
-      <main className="layout">
-        <aside className="watchlist-panel">
+      <main
+        className="layout"
+        style={{
+          gridTemplateColumns: leftCollapsed
+            ? "48px minmax(0, 1fr)"
+            : `${leftWidth}px minmax(0, 1fr)`,
+        }}
+      >
+        <aside
+          className={`watchlist-panel${leftCollapsed ? " collapsed" : ""}`}
+        >
+          {!leftCollapsed && (
+            <div
+              className="left-resize-handle"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖动调整自选栏宽度"
+              onMouseDown={handleLeftResizeStart}
+            />
+          )}
+
+          {leftCollapsed ? (
+            <>
+              <button
+                type="button"
+                className="collapsed-expand-btn"
+                title="展开自选列表"
+                onClick={() => setLeftCollapsed(false)}
+              >
+                展开
+              </button>
+              <div className="collapsed-watch-list">
+                {items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`collapsed-watch-row${
+                      item.code === selectedCode ? " active" : ""
+                    }`}
+                    title={`${item.name || item.code} ${item.code}`}
+                    onClick={() => setSelectedCode(item.code)}
+                  >
+                    {(item.name || item.code).trim().slice(0, 2)}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
           <div className="panel-head">
             <h1>自选列表</h1>
-            <span className="count">{items.length} 只</span>
+            <div className="panel-head-actions">
+              <span className="count">{items.length} 只</span>
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => setLeftCollapsed(true)}
+              >
+                收起
+              </button>
+            </div>
           </div>
 
           <form className="add-form" onSubmit={handleAdd}>
@@ -866,6 +1024,8 @@ export default function App() {
               </button>
             </div>
           )}
+            </>
+          )}
         </aside>
 
         <section className="chart-panel">
@@ -929,7 +1089,10 @@ export default function App() {
                     key={option.value}
                     type="button"
                     className={rangeKey === option.value ? "active" : undefined}
-                    onClick={() => setRangeKey(option.value)}
+                    onClick={() => {
+                      setRangeKey(option.value);
+                      setKlinesError(null);
+                    }}
                   >
                     {option.label}
                   </button>
@@ -1072,9 +1235,10 @@ export default function App() {
                 periodLabel={periodLabel}
                 theme={theme}
                 viewKey={viewKey}
-                liveQuote={
-                  includeToday && klineCode === selectedCode ? liveQuote : null
-                }
+                liveQuote={klineCode === selectedCode ? liveQuote : null}
+                rangeStart={rangeStart}
+                rangeEnd={rangeEnd}
+                realtime={rangeKey === "realtime"}
               />
             ) : (
               <div className="empty chart-empty">

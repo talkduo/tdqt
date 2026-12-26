@@ -7,6 +7,7 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
+  TickMarkType,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
@@ -28,6 +29,9 @@ type Props = {
   theme: Theme;
   viewKey: string;
   liveQuote: Quote | null;
+  rangeStart: string | null;
+  rangeEnd: string | null;
+  realtime: boolean;
 };
 
 type CandlePoint = {
@@ -102,6 +106,79 @@ function timeToDateText(time: Time): string {
   ).padStart(2, "0")}`;
 }
 
+function formatTickMark(time: Time, tickMarkType: TickMarkType): string {
+  const date = timeToDateText(time);
+  const [year, month, day] = date.split("-");
+
+  if (!year || !month) {
+    return date;
+  }
+
+  if (tickMarkType === TickMarkType.Year) {
+    return `${year}年`;
+  }
+
+  if (tickMarkType === TickMarkType.Month) {
+    return `${year}-${month}`;
+  }
+
+  if (tickMarkType === TickMarkType.DayOfMonth) {
+    return `${month}-${day ?? ""}`;
+  }
+
+  return date;
+}
+
+function applyVisibleRange(
+  chart: IChartApi,
+  rows: CandlePoint[],
+  realtime: boolean,
+  rangeStart: string | null,
+  rangeEnd: string | null
+): void {
+  if (rows.length === 0) {
+    return;
+  }
+
+  const timeScale = chart.timeScale();
+
+  if (realtime) {
+    const count = Math.min(rows.length, 60);
+    timeScale.setVisibleLogicalRange({
+      from: Math.max(0, rows.length - count),
+      to: rows.length - 1 + 2,
+    });
+    return;
+  }
+
+  if (rangeStart && rangeEnd) {
+    let first = rows.findIndex((row) => row.date >= rangeStart);
+
+    if (first < 0) {
+      first = 0;
+    }
+
+    let last = -1;
+
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (rows[index].date <= rangeEnd) {
+        last = index;
+        break;
+      }
+    }
+
+    if (last < first) {
+      timeScale.fitContent();
+      return;
+    }
+
+    timeScale.setVisibleLogicalRange({ from: first, to: last + 1 });
+    return;
+  }
+
+  timeScale.fitContent();
+}
+
 function directionClass(value: number): string {
   if (value > 0) {
     return "up";
@@ -162,6 +239,9 @@ export function CandleChart({
   theme,
   viewKey,
   liveQuote,
+  rangeStart,
+  rangeEnd,
+  realtime,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -169,6 +249,7 @@ export function CandleChart({
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const maRef = useRef<Array<ISeriesApi<"Line">>>([]);
   const viewKeyRef = useRef("");
+  const lastRowCountRef = useRef(0);
   const [hover, setHover] = useState<Legend | null>(null);
   const [livePatch, setLivePatch] = useState<Legend | null>(null);
 
@@ -305,9 +386,12 @@ export function CandleChart({
         borderColor: palette.border,
         rightOffset: 3,
         lockVisibleTimeRangeOnResize: true,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatTickMark(time, tickMarkType),
       },
       localization: {
         locale: "zh-CN",
+        timeFormatter: (time: Time) => timeToDateText(time),
       },
       // 缩放和平移全部复用 lightweight-charts 官方内置交互能力
       handleScroll: {
@@ -330,6 +414,11 @@ export function CandleChart({
       wickUpColor: palette.up,
       wickDownColor: palette.down,
       borderVisible: false,
+      priceLineVisible: true,
+      lastValueVisible: true,
+      priceLineWidth: 1,
+      priceLineStyle: LineStyle.Dashed,
+      priceLineColor: palette.up,
       priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
 
@@ -370,6 +459,7 @@ export function CandleChart({
     volumeRef.current = volumeSeries;
     maRef.current = maSeries;
     viewKeyRef.current = "";
+    lastRowCountRef.current = 0;
 
     const handleCrosshairMove = (param: MouseEventParams<Time>) => {
       if (!param.time) {
@@ -445,8 +535,12 @@ export function CandleChart({
       close: row.close,
     }));
 
+    const previousRowCount = lastRowCountRef.current;
+    const previousVisibleRange = chart.timeScale().getVisibleLogicalRange();
+
     if (rows.length > 0) {
-      const lastClose = rows[rows.length - 1].close;
+      const lastRow = rows[rows.length - 1];
+      const lastClose = lastRow.close;
       const precision = lastClose < 10 ? 3 : 2;
       const priceFormat = {
         type: "price" as const,
@@ -454,7 +548,10 @@ export function CandleChart({
         minMove: precision === 3 ? 0.001 : 0.01,
       };
 
-      candleSeries.applyOptions({ priceFormat });
+      candleSeries.applyOptions({
+        priceFormat,
+        priceLineColor: lastRow.close >= lastRow.open ? palette.up : palette.down,
+      });
       maSeries.forEach((series) => series.applyOptions({ priceFormat }));
     }
 
@@ -472,14 +569,31 @@ export function CandleChart({
       series.setData(maData[index]?.points ?? []);
     });
 
-    if (viewKeyRef.current !== viewKey) {
+    if (rows.length > 0 && viewKeyRef.current !== viewKey) {
       viewKeyRef.current = viewKey;
-      chart.timeScale().fitContent();
+      applyVisibleRange(chart, rows, realtime, rangeStart, rangeEnd);
+    } else if (
+      realtime &&
+      previousVisibleRange &&
+      previousRowCount > 0 &&
+      previousVisibleRange.to >= previousRowCount - 3
+    ) {
+      // 实时模式下若视图原本停留在最右侧，新数据到达时保持贴住最新一根
+      const widthBars = Math.max(
+        10,
+        previousVisibleRange.to - previousVisibleRange.from
+      );
+      const rightEdge = rows.length - 1 + 2;
+      chart.timeScale().setVisibleLogicalRange({
+        from: Math.max(0, rightEdge - widthBars),
+        to: rightEdge,
+      });
     }
 
+    lastRowCountRef.current = rows.length;
     setHover(null);
     setLivePatch(null);
-  }, [rows, maData, theme, viewKey]);
+  }, [rows, maData, theme, viewKey, realtime, rangeStart, rangeEnd]);
 
   useEffect(() => {
     const candleSeries = candleRef.current;
@@ -509,6 +623,12 @@ export function CandleChart({
         : last.low
     );
 
+    candleSeries.applyOptions({
+      priceLineColor:
+        liveQuote.percent >= 0
+          ? chartPalettes[theme].up
+          : chartPalettes[theme].down,
+    });
     candleSeries.update({
       time: last.date as Time,
       open: last.open,

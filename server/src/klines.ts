@@ -13,10 +13,11 @@ export type CachedKlineQuery = {
   to?: string;
 };
 
-const fullCounts: Record<KlinePeriod, number> = {
-  day: 5000,
-  week: 5000,
-  month: 500,
+// 行情源对单次 K 线数量有上限，按可用上限从大到小回退尝试
+const fullCounts: Record<KlinePeriod, number[]> = {
+  day: [2000, 1000, 640, 320, 120],
+  week: [2000, 1000, 640, 320, 120],
+  month: [500, 320, 200, 120, 60],
 };
 
 const recentCounts: Record<KlinePeriod, number> = {
@@ -126,12 +127,24 @@ async function fillFullHistory(
 ): Promise<void> {
   const key = cacheKey(code, period, adjust);
   await runOnce(`full:${key}`, async () => {
-    const rows = await fetchKlines(code, {
-      period,
-      adjust,
-      count: fullCounts[period],
-    });
-    saveRows(code, period, adjust, rows);
+    let lastError: unknown = null;
+
+    for (const count of fullCounts[period]) {
+      try {
+        const rows = await fetchKlines(code, { period, adjust, count });
+
+        if (rows.length > 0) {
+          saveRows(code, period, adjust, rows);
+          return;
+        }
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    if (lastError) {
+      throw lastError;
+    }
   });
 }
 
