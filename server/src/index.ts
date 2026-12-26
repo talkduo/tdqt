@@ -7,6 +7,8 @@ import Fastify from "fastify";
 import { config } from "./config";
 import { pool } from "./db";
 import { runMigrations } from "./migrate";
+import { realtimeHub } from "./realtime";
+import { realtimeRoutes } from "./routes/realtime";
 import { stocksRoutes } from "./routes/stocks";
 import { watchlistRoutes } from "./routes/watchlist";
 import { StockInputError, StockUpstreamError } from "./stocks";
@@ -45,6 +47,11 @@ async function main(): Promise<void> {
 
   await app.register(watchlistRoutes);
   await app.register(stocksRoutes);
+  await app.register(realtimeRoutes);
+
+  app.addHook("onClose", async () => {
+    realtimeHub.stop();
+  });
 
   const webDist = path.resolve(__dirname, "../../web/dist");
 

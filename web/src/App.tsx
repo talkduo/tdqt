@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
-import { api, type Kline, type WatchItem } from "./api";
+import {
+  api,
+  type Kline,
+  type Quote,
+  type QuotesStreamPayload,
+  type WatchItem,
+} from "./api";
 import { CandleChart } from "./CandleChart";
 
 type Period = "day" | "week" | "month";
 type RangeKey = "1M" | "3M" | "6M" | "1Y" | "custom";
 type Theme = "light" | "dark";
+type StreamState = "connecting" | "live" | "reconnecting";
 
 const periodOptions: Array<{ value: Period; label: string }> = [
   { value: "day", label: "日K" },
@@ -123,6 +130,9 @@ export default function App() {
   const [listError, setListError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [streamState, setStreamState] = useState<StreamState>("connecting");
+  const [liveQuote, setLiveQuote] = useState<Quote | null>(null);
+  const [klineCode, setKlineCode] = useState("");
 
   const [addCode, setAddCode] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
@@ -185,13 +195,124 @@ export default function App() {
     void loadWatchlist();
   }, [loadWatchlist]);
 
+  const selectedCodeRef = useRef(selectedCode);
+  selectedCodeRef.current = selectedCode;
+
+  const applyRealtimeQuotes = useCallback((payload: QuotesStreamPayload) => {
+    const updateMap = new Map(payload.items.map((item) => [item.code, item]));
+
+    setItems((previous) =>
+      previous.map((item) => {
+        const update = updateMap.get(item.code);
+
+        if (!update) {
+          return item;
+        }
+
+        if (update.quote) {
+          return {
+            ...item,
+            name: update.quote.name || item.name,
+            quote: update.quote,
+            error: null,
+          };
+        }
+
+        return { ...item, quote: null, error: update.error ?? item.error };
+      })
+    );
+    setLastUpdated(new Date());
+
+    const code = selectedCodeRef.current;
+
+    if (code) {
+      const update = updateMap.get(code);
+
+      if (update?.quote) {
+        setLiveQuote(update.quote);
+      }
+    }
+  }, []);
+
   useEffect(() => {
+    let source: EventSource | null = null;
+    let disposed = false;
+
+    const closeSource = () => {
+      if (source) {
+        source.close();
+        source = null;
+      }
+    };
+
+    const connect = () => {
+      if (disposed || document.visibilityState === "hidden") {
+        return;
+      }
+
+      closeSource();
+      setStreamState("connecting");
+
+      const eventSource = new EventSource("/api/quotes/stream");
+      source = eventSource;
+
+      eventSource.onopen = () => {
+        if (!disposed && source === eventSource) {
+          setStreamState("live");
+        }
+      };
+
+      eventSource.addEventListener("quotes", (event) => {
+        if (disposed) {
+          return;
+        }
+
+        try {
+          applyRealtimeQuotes(
+            JSON.parse((event as MessageEvent<string>).data) as QuotesStreamPayload
+          );
+        } catch {
+          // 忽略格式异常的数据帧
+        }
+      });
+
+      eventSource.onerror = () => {
+        if (!disposed && source === eventSource) {
+          setStreamState("reconnecting");
+        }
+      };
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        closeSource();
+        setStreamState("connecting");
+      } else {
+        connect();
+      }
+    };
+
+    connect();
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      closeSource();
+    };
+  }, [applyRealtimeQuotes]);
+
+  useEffect(() => {
+    if (streamState === "live") {
+      return;
+    }
+
     const timer = window.setInterval(() => {
       void loadWatchlist(true);
-    }, 30000);
+    }, 15000);
 
     return () => window.clearInterval(timer);
-  }, [loadWatchlist]);
+  }, [streamState, loadWatchlist]);
 
   useEffect(() => {
     if (!selectedCode) {
@@ -203,6 +324,13 @@ export default function App() {
     } catch {
       // 忽略本地存储不可用的情况
     }
+  }, [selectedCode]);
+
+  useEffect(() => {
+    setLiveQuote(null);
+    setKlines([]);
+    setKlineCode("");
+    setKlinesError(null);
   }, [selectedCode]);
 
   useEffect(() => {
@@ -236,6 +364,7 @@ export default function App() {
       .then((response) => {
         if (!cancelled) {
           setKlines(response.items);
+          setKlineCode(selectedCode);
         }
       })
       .catch((error: unknown) => {
@@ -253,6 +382,36 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, [selectedCode, period, rangeKey, customApplied]);
+
+  useEffect(() => {
+    if (!selectedCode) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") {
+        return;
+      }
+
+      const range = rangeKey === "custom" ? customApplied : quickRange(rangeKey);
+
+      if (!range.from || !range.to || range.from > range.to) {
+        return;
+      }
+
+      api
+        .klines(selectedCode, { period, from: range.from, to: range.to })
+        .then((response) => {
+          setKlines(response.items);
+          setKlineCode(selectedCode);
+        })
+        .catch(() => {
+          // 静默同步失败时保留当前图表数据
+        });
+    }, 15000);
+
+    return () => window.clearInterval(timer);
   }, [selectedCode, period, rangeKey, customApplied]);
 
   async function handleAdd(event: FormEvent<HTMLFormElement>) {
@@ -338,6 +497,10 @@ export default function App() {
   const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "";
+  const currentRange =
+    rangeKey === "custom" ? customApplied : quickRange(rangeKey);
+  const includeToday = currentRange.to >= toDateInput(new Date());
+  const viewKey = `${selectedCode}|${period}|${currentRange.from}|${currentRange.to}`;
 
   return (
     <div className="app-shell">
@@ -349,7 +512,11 @@ export default function App() {
 
         <div className="topbar-actions">
           <span className="updated-at">
-            {lastUpdated ? `更新于 ${formatClock(lastUpdated)}` : "等待刷新"}
+            {streamState === "live"
+              ? `实时行情 ${lastUpdated ? formatClock(lastUpdated) : "--:--:--"}`
+              : streamState === "reconnecting"
+                ? "实时连接重连中"
+                : "正在连接实时行情"}
           </span>
           <button
             type="button"
@@ -596,6 +763,10 @@ export default function App() {
                 error={klinesError}
                 periodLabel={periodLabel}
                 theme={theme}
+                viewKey={viewKey}
+                liveQuote={
+                  includeToday && klineCode === selectedCode ? liveQuote : null
+                }
               />
             ) : (
               <div className="empty chart-empty">

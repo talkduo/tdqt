@@ -160,6 +160,53 @@ export async function fetchQuotes(
   return Object.fromEntries(entries);
 }
 
+export async function fetchQuotesFast(
+  codes: string[]
+): Promise<Record<string, QuoteResult>> {
+  if (codes.length === 0) {
+    return {};
+  }
+
+  const found = new Map<string, Quote>();
+
+  try {
+    const batch = await withTimeout(stocks.tencent.getStocks(codes), 8000);
+
+    for (const stock of batch || []) {
+      if (isValidQuote(stock)) {
+        found.set(stock.code, {
+          code: stock.code,
+          name: stock.name,
+          now: stock.now,
+          low: stock.low,
+          high: stock.high,
+          percent: stock.percent,
+          yesterday: stock.yesterday,
+          source: stock.source,
+        });
+      }
+    }
+  } catch {
+    // 腾讯批量接口失败时回退到自动数据源逐个获取
+  }
+
+  const missing = codes.filter((code) => !found.has(code));
+  const fallback = missing.length > 0 ? await fetchQuotes(missing) : {};
+  const result: Record<string, QuoteResult> = {};
+
+  for (const code of codes) {
+    const quote = found.get(code) ?? fallback[code]?.quote ?? null;
+    result[code] = quote
+      ? { quote, error: null }
+      : {
+          quote: null,
+          error: fallback[code]?.error ?? "未找到该股票的行情数据",
+        };
+  }
+
+  return result;
+}
+
 export type KlineQuery = {
   period: KlinePeriod;
   adjust: KlineAdjust;

@@ -29,6 +29,18 @@ export type Kline = {
   source?: string;
 };
 
+export type QuoteStreamItem = {
+  code: string;
+  quote: Quote | null;
+  error: string | null;
+};
+
+export type QuotesStreamPayload = {
+  type: "quotes";
+  time: string;
+  items: QuoteStreamItem[];
+};
+
 export type KlineResult = {
   code: string;
   period: string;

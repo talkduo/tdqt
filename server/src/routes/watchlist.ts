@@ -1,9 +1,10 @@
 import type { FastifyInstance } from "fastify";
 
 import { pool } from "../db";
+import { realtimeHub } from "../realtime";
 import {
   fetchQuote,
-  fetchQuotes,
+  fetchQuotesFast,
   normalizeStockCode,
   StockInputError,
 } from "../stocks";
@@ -26,7 +27,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
       "SELECT id, code, name, market, created_at FROM watchlist_items ORDER BY id ASC"
     );
 
-    const quoteMap = await fetchQuotes(rows.map((row) => row.code));
+    const quoteMap = await fetchQuotesFast(rows.map((row) => row.code));
 
     const items = await Promise.all(
       rows.map(async (row) => {
@@ -81,6 +82,8 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
 
     const row = rows[0];
 
+    realtimeHub.kick();
+
     reply.code(201);
     return {
       item: {
@@ -113,6 +116,8 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
         reply.code(404);
         return { error: "自选记录不存在" };
       }
+
+      realtimeHub.kick();
 
       return { ok: true };
     }

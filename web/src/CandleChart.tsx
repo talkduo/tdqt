@@ -16,7 +16,7 @@ import {
   type Time,
 } from "lightweight-charts";
 
-import type { Kline } from "./api";
+import type { Kline, Quote } from "./api";
 
 type Theme = "light" | "dark";
 
@@ -26,6 +26,8 @@ type Props = {
   error: string | null;
   periodLabel: string;
   theme: Theme;
+  viewKey: string;
+  liveQuote: Quote | null;
 };
 
 type CandlePoint = {
@@ -158,13 +160,17 @@ export function CandleChart({
   error,
   periodLabel,
   theme,
+  viewKey,
+  liveQuote,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const maRef = useRef<Array<ISeriesApi<"Line">>>([]);
+  const viewKeyRef = useRef("");
   const [hover, setHover] = useState<Legend | null>(null);
+  const [livePatch, setLivePatch] = useState<Legend | null>(null);
 
   const rows = useMemo<CandlePoint[]>(() => {
     const seen = new Set<string>();
@@ -352,6 +358,7 @@ export function CandleChart({
     candleRef.current = candleSeries;
     volumeRef.current = volumeSeries;
     maRef.current = maSeries;
+    viewKeyRef.current = "";
 
     const handleCrosshairMove = (param: MouseEventParams<Time>) => {
       if (!param.time) {
@@ -454,9 +461,88 @@ export function CandleChart({
       series.setData(maData[index]?.points ?? []);
     });
 
-    chart.timeScale().fitContent();
+    if (viewKeyRef.current !== viewKey) {
+      viewKeyRef.current = viewKey;
+      chart.timeScale().fitContent();
+    }
+
     setHover(null);
-  }, [rows, maData, theme]);
+    setLivePatch(null);
+  }, [rows, maData, theme, viewKey]);
+
+  useEffect(() => {
+    const candleSeries = candleRef.current;
+
+    if (!candleSeries || rows.length === 0 || !liveQuote) {
+      setLivePatch((previous) => (previous === null ? previous : null));
+      return;
+    }
+
+    const last = rows[rows.length - 1];
+    const close = liveQuote.now;
+
+    if (!Number.isFinite(close) || close <= 0) {
+      return;
+    }
+
+    const high = Math.max(
+      last.high,
+      close,
+      Number.isFinite(liveQuote.high) && liveQuote.high > 0 ? liveQuote.high : 0
+    );
+    const low = Math.min(
+      last.low,
+      close,
+      Number.isFinite(liveQuote.low) && liveQuote.low > 0
+        ? liveQuote.low
+        : last.low
+    );
+
+    candleSeries.update({
+      time: last.date as Time,
+      open: last.open,
+      high,
+      low,
+      close,
+    });
+
+    const maSeries = maRef.current;
+
+    maConfigs.forEach((config, index) => {
+      const series = maSeries[index];
+
+      if (!series || rows.length < config.period) {
+        return;
+      }
+
+      let sum = close;
+
+      for (let i = rows.length - config.period; i < rows.length - 1; i++) {
+        sum += rows[i].close;
+      }
+
+      series.update({
+        time: last.date as Time,
+        value: sum / config.period,
+      });
+    });
+
+    const previousClose = rows.length > 1 ? rows[rows.length - 2].close : undefined;
+
+    setLivePatch(
+      buildLegend(
+        {
+          date: last.date,
+          open: last.open,
+          high,
+          low,
+          close,
+          volume: last.volume,
+        },
+        previousClose
+      )
+    );
+  }, [liveQuote, rows, theme]);
 
   const latestRow = rows.length > 0 ? rows[rows.length - 1] : null;
   const latestLegend = latestRow
@@ -465,9 +551,39 @@ export function CandleChart({
         rows.length > 1 ? rows[rows.length - 2].close : undefined
       )
     : null;
-  const active = hover ?? latestLegend;
+  const liveActive =
+    livePatch && latestRow && livePatch.date === latestRow.date
+      ? livePatch
+      : null;
+  const active = hover ?? liveActive ?? latestLegend;
   const precision = active && active.close < 10 ? 3 : 2;
-  const maValues = active ? maByDate.get(active.date) : undefined;
+  const maValues = (() => {
+    if (!active) {
+      return undefined;
+    }
+
+    if (liveActive && active.date === liveActive.date) {
+      const values: Record<string, number> = {};
+
+      for (const config of maConfigs) {
+        if (rows.length < config.period) {
+          continue;
+        }
+
+        let sum = active.close;
+
+        for (let i = rows.length - config.period; i < rows.length - 1; i++) {
+          sum += rows[i].close;
+        }
+
+        values[config.key] = sum / config.period;
+      }
+
+      return values;
+    }
+
+    return maByDate.get(active.date);
+  })();
 
   return (
     <div className="candle-wrap">
