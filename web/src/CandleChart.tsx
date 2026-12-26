@@ -1,24 +1,40 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CandlestickSeries,
   ColorType,
   CrosshairMode,
   createChart,
+  HistogramSeries,
+  LineSeries,
   LineStyle,
   type CandlestickData,
+  type HistogramData,
   type IChartApi,
   type ISeriesApi,
+  type LineData,
   type MouseEventParams,
   type Time,
 } from "lightweight-charts";
 
 import type { Kline } from "./api";
 
+type Theme = "light" | "dark";
+
 type Props = {
   data: Kline[];
   loading: boolean;
   error: string | null;
   periodLabel: string;
+  theme: Theme;
+};
+
+type CandlePoint = {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
 };
 
 type Legend = {
@@ -27,7 +43,48 @@ type Legend = {
   high: number;
   low: number;
   close: number;
+  volume?: number;
+  change: number;
+  changePercent: number;
 };
+
+const maConfigs = [
+  { period: 5, color: "#f59e0b", key: "ma5" },
+  { period: 10, color: "#3b82f6", key: "ma10" },
+  { period: 20, color: "#a855f7", key: "ma20" },
+  { period: 60, color: "#9ca3af", key: "ma60" },
+] as const;
+
+const chartPalettes = {
+  light: {
+    background: "#ffffff",
+    text: "#5f6368",
+    grid: "#f0f0f0",
+    border: "#e5e5e5",
+    crosshair: "#9aa0a6",
+    crosshairLabel: "#131722",
+    separator: "#e5e5e5",
+    separatorHover: "rgba(0, 0, 0, 0.06)",
+    up: "#e53935",
+    down: "#0f9d70",
+    volumeUp: "rgba(229, 57, 53, 0.35)",
+    volumeDown: "rgba(15, 157, 112, 0.35)",
+  },
+  dark: {
+    background: "#000000",
+    text: "#a3a3a3",
+    grid: "#141414",
+    border: "#262626",
+    crosshair: "#737373",
+    crosshairLabel: "#e5e5e5",
+    separator: "#262626",
+    separatorHover: "rgba(255, 255, 255, 0.08)",
+    up: "#ef5350",
+    down: "#26a69a",
+    volumeUp: "rgba(239, 83, 80, 0.35)",
+    volumeDown: "rgba(38, 166, 154, 0.35)",
+  },
+} as const;
 
 function timeToDateText(time: Time): string {
   if (typeof time === "string") {
@@ -43,23 +100,153 @@ function timeToDateText(time: Time): string {
   ).padStart(2, "0")}`;
 }
 
-function directionClass(open: number, close: number): string {
-  if (close > open) {
+function directionClass(value: number): string {
+  if (value > 0) {
     return "up";
   }
 
-  if (close < open) {
+  if (value < 0) {
     return "down";
   }
 
   return "flat";
 }
 
-export function CandleChart({ data, loading, error, periodLabel }: Props) {
+function formatSigned(value: number, digits: number): string {
+  return `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
+}
+
+function formatVolume(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  if (Math.abs(value) >= 100000000) {
+    return `${(value / 100000000).toFixed(2)}亿`;
+  }
+
+  if (Math.abs(value) >= 10000) {
+    return `${(value / 10000).toFixed(2)}万`;
+  }
+
+  return String(Math.round(value));
+}
+
+function buildLegend(
+  row: CandlePoint,
+  previousClose: number | undefined
+): Legend {
+  const base = previousClose ?? row.open;
+  const change = row.close - base;
+  const changePercent = base ? (change / base) * 100 : 0;
+
+  return {
+    date: row.date,
+    open: row.open,
+    high: row.high,
+    low: row.low,
+    close: row.close,
+    volume: row.volume,
+    change,
+    changePercent,
+  };
+}
+
+export function CandleChart({
+  data,
+  loading,
+  error,
+  periodLabel,
+  theme,
+}: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const maRef = useRef<Array<ISeriesApi<"Line">>>([]);
   const [hover, setHover] = useState<Legend | null>(null);
+
+  const rows = useMemo<CandlePoint[]>(() => {
+    const seen = new Set<string>();
+    const list: CandlePoint[] = [];
+
+    for (const row of data) {
+      if (!row || !row.date || seen.has(row.date)) {
+        continue;
+      }
+
+      if (
+        ![row.open, row.high, row.low, row.close].every((value) =>
+          Number.isFinite(value)
+        )
+      ) {
+        continue;
+      }
+
+      seen.add(row.date);
+      list.push({
+        date: row.date,
+        open: row.open,
+        high: row.high,
+        low: row.low,
+        close: row.close,
+        volume: row.volume,
+      });
+    }
+
+    list.sort((left, right) => left.date.localeCompare(right.date));
+
+    return list;
+  }, [data]);
+
+  const maData = useMemo(() => {
+    return maConfigs.map((config) => {
+      const points: LineData<Time>[] = [];
+      let sum = 0;
+
+      for (let index = 0; index < rows.length; index++) {
+        sum += rows[index].close;
+
+        if (index >= config.period) {
+          sum -= rows[index - config.period].close;
+        }
+
+        if (index >= config.period - 1) {
+          points.push({
+            time: rows[index].date as Time,
+            value: sum / config.period,
+          });
+        }
+      }
+
+      return { ...config, points };
+    });
+  }, [rows]);
+
+  const rowByDate = useMemo(
+    () => new Map(rows.map((row, index) => [row.date, index])),
+    [rows]
+  );
+
+  const maByDate = useMemo(() => {
+    const map = new Map<string, Record<string, number>>();
+
+    maData.forEach((series) => {
+      for (const point of series.points) {
+        const date = String(point.time);
+        const existing = map.get(date) ?? {};
+        existing[series.key] = point.value;
+        map.set(date, existing);
+      }
+    });
+
+    return map;
+  }, [maData]);
+
+  const rowsRef = useRef(rows);
+  const rowByDateRef = useRef(rowByDate);
+  rowsRef.current = rows;
+  rowByDateRef.current = rowByDate;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -68,41 +255,51 @@ export function CandleChart({ data, loading, error, periodLabel }: Props) {
       return;
     }
 
+    const palette = chartPalettes[theme];
+
     const chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#8ea0bb",
-        fontSize: 12,
+        background: { type: ColorType.Solid, color: palette.background },
+        textColor: palette.text,
+        fontSize: 11,
         fontFamily:
           "'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+        attributionLogo: false,
+        panes: {
+          enableResize: true,
+          separatorColor: palette.separator,
+          separatorHoverColor: palette.separatorHover,
+        },
       },
       grid: {
-        vertLines: { color: "rgba(148, 163, 184, 0.07)" },
-        horzLines: { color: "rgba(148, 163, 184, 0.07)" },
+        vertLines: { color: palette.grid },
+        horzLines: { color: palette.grid },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: "rgba(148, 163, 184, 0.45)",
+          color: palette.crosshair,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#243247",
+          labelBackgroundColor: palette.crosshairLabel,
         },
         horzLine: {
-          color: "rgba(148, 163, 184, 0.45)",
+          color: palette.crosshair,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#243247",
+          labelBackgroundColor: palette.crosshairLabel,
         },
       },
       rightPriceScale: {
-        borderColor: "rgba(148, 163, 184, 0.18)",
+        borderColor: palette.border,
+        scaleMargins: { top: 0.08, bottom: 0.06 },
       },
       timeScale: {
-        borderColor: "rgba(148, 163, 184, 0.18)",
-        rightOffset: 4,
-        minBarSpacing: 4,
+        borderColor: palette.border,
+        rightOffset: 3,
+        barSpacing: 7,
+        minBarSpacing: 2,
         lockVisibleTimeRangeOnResize: true,
       },
       localization: {
@@ -110,21 +307,51 @@ export function CandleChart({ data, loading, error, periodLabel }: Props) {
       },
     });
 
-    const series = chart.addSeries(CandlestickSeries, {
-      upColor: "#f04747",
-      downColor: "#16c784",
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: palette.up,
+      downColor: palette.down,
+      wickUpColor: palette.up,
+      wickDownColor: palette.down,
       borderVisible: false,
-      wickUpColor: "#f04747",
-      wickDownColor: "#16c784",
-      priceFormat: {
-        type: "price",
-        precision: 3,
-        minMove: 0.001,
-      },
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
 
+    const volumeSeries = chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: "volume" },
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      1
+    );
+
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.12, bottom: 0 },
+    });
+
+    const maSeries = maConfigs.map((config) =>
+      chart.addSeries(
+        LineSeries,
+        {
+          color: config.color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        },
+        0
+      )
+    );
+
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(3.2);
+    panes[1]?.setStretchFactor(1);
+
     chartRef.current = chart;
-    seriesRef.current = series;
+    candleRef.current = candleSeries;
+    volumeRef.current = volumeSeries;
+    maRef.current = maSeries;
 
     const handleCrosshairMove = (param: MouseEventParams<Time>) => {
       if (!param.time) {
@@ -132,7 +359,7 @@ export function CandleChart({ data, loading, error, periodLabel }: Props) {
         return;
       }
 
-      const point = param.seriesData.get(series) as
+      const point = param.seriesData.get(candleSeries) as
         | CandlestickData<Time>
         | undefined;
 
@@ -141,12 +368,31 @@ export function CandleChart({ data, loading, error, periodLabel }: Props) {
         return;
       }
 
+      const date = timeToDateText(param.time);
+      const index = rowByDateRef.current.get(date);
+      const row = index === undefined ? undefined : rowsRef.current[index];
+
+      if (row) {
+        const previousClose =
+          index !== undefined && index > 0
+            ? rowsRef.current[index - 1].close
+            : undefined;
+        setHover(buildLegend(row, previousClose));
+        return;
+      }
+
+      const base = point.open;
+      const change = point.close - base;
+
       setHover({
-        date: timeToDateText(param.time),
+        date,
         open: point.open,
         high: point.high,
         low: point.low,
         close: point.close,
+        volume: undefined,
+        change,
+        changePercent: base ? (change / base) * 100 : 0,
       });
     };
 
@@ -156,94 +402,131 @@ export function CandleChart({ data, loading, error, periodLabel }: Props) {
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       chart.remove();
       chartRef.current = null;
-      seriesRef.current = null;
+      candleRef.current = null;
+      volumeRef.current = null;
+      maRef.current = [];
     };
-  }, []);
+  }, [theme]);
 
   useEffect(() => {
     const chart = chartRef.current;
-    const series = seriesRef.current;
+    const candleSeries = candleRef.current;
+    const volumeSeries = volumeRef.current;
+    const maSeries = maRef.current;
 
-    if (!chart || !series) {
+    if (!chart || !candleSeries || !volumeSeries || !maSeries.length) {
       return;
     }
 
-    const seen = new Set<string>();
-    const points: CandlestickData<Time>[] = [];
+    const palette = chartPalettes[theme];
+    const candleData: CandlestickData<Time>[] = rows.map((row) => ({
+      time: row.date as Time,
+      open: row.open,
+      high: row.high,
+      low: row.low,
+      close: row.close,
+    }));
 
-    for (const row of data) {
-      if (seen.has(row.date)) {
-        continue;
-      }
-
-      seen.add(row.date);
-      points.push({
-        time: row.date as Time,
-        open: row.open,
-        high: row.high,
-        low: row.low,
-        close: row.close,
-      });
-    }
-
-    points.sort((left, right) => String(left.time).localeCompare(String(right.time)));
-
-    if (points.length > 0) {
-      const lastClose = points[points.length - 1].close as number;
+    if (rows.length > 0) {
+      const lastClose = rows[rows.length - 1].close;
       const precision = lastClose < 10 ? 3 : 2;
+      const priceFormat = {
+        type: "price" as const,
+        precision,
+        minMove: precision === 3 ? 0.001 : 0.01,
+      };
 
-      series.applyOptions({
-        priceFormat: {
-          type: "price",
-          precision,
-          minMove: precision === 3 ? 0.001 : 0.01,
-        },
-      });
+      candleSeries.applyOptions({ priceFormat });
+      maSeries.forEach((series) => series.applyOptions({ priceFormat }));
     }
 
-    series.setData(points);
+    candleSeries.setData(candleData);
+
+    const volumeData: HistogramData<Time>[] = rows.map((row) => ({
+      time: row.date as Time,
+      value: row.volume ?? 0,
+      color: row.close >= row.open ? palette.volumeUp : palette.volumeDown,
+    }));
+
+    volumeSeries.setData(volumeData);
+
+    maSeries.forEach((series, index) => {
+      series.setData(maData[index]?.points ?? []);
+    });
+
     chart.timeScale().fitContent();
     setHover(null);
-  }, [data]);
+  }, [rows, maData, theme]);
 
-  const latest = data.length > 0 ? data[data.length - 1] : null;
-  const active: Legend | null =
-    hover ??
-    (latest
-      ? {
-          date: latest.date,
-          open: latest.open,
-          high: latest.high,
-          low: latest.low,
-          close: latest.close,
-        }
-      : null);
+  const latestRow = rows.length > 0 ? rows[rows.length - 1] : null;
+  const latestLegend = latestRow
+    ? buildLegend(
+        latestRow,
+        rows.length > 1 ? rows[rows.length - 2].close : undefined
+      )
+    : null;
+  const active = hover ?? latestLegend;
   const precision = active && active.close < 10 ? 3 : 2;
+  const maValues = active ? maByDate.get(active.date) : undefined;
 
   return (
     <div className="candle-wrap">
       <div className="candle-legend">
         {active ? (
           <>
-            <span className="legend-date">{active.date}</span>
-            <span>
-              开 <b>{active.open.toFixed(precision)}</b>
-            </span>
-            <span>
-              高 <b>{active.high.toFixed(precision)}</b>
-            </span>
-            <span>
-              低 <b>{active.low.toFixed(precision)}</b>
-            </span>
-            <span>
-              收{" "}
-              <b className={directionClass(active.open, active.close)}>
-                {active.close.toFixed(precision)}
-              </b>
-            </span>
+            <div className="legend-row">
+              <span className="legend-date">{active.date}</span>
+              <span>
+                开 <b>{active.open.toFixed(precision)}</b>
+              </span>
+              <span>
+                高 <b>{active.high.toFixed(precision)}</b>
+              </span>
+              <span>
+                低 <b>{active.low.toFixed(precision)}</b>
+              </span>
+              <span>
+                收{" "}
+                <b className={directionClass(active.change)}>
+                  {active.close.toFixed(precision)}
+                </b>
+              </span>
+              <span>
+                涨跌{" "}
+                <b className={directionClass(active.change)}>
+                  {formatSigned(active.change, precision)}（
+                  {formatSigned(active.changePercent, 2)}%）
+                </b>
+              </span>
+              <span>
+                量 <b>{formatVolume(active.volume)}</b>
+              </span>
+            </div>
+            <div className="legend-row ma-row">
+              {maConfigs.map((config) => {
+                const value = maValues?.[config.key];
+
+                return (
+                  <span
+                    key={config.key}
+                    className="ma-item"
+                    style={{ color: config.color }}
+                  >
+                    MA{config.period}{" "}
+                    <b style={{ color: config.color }}>
+                      {value === undefined
+                        ? "--"
+                        : value.toFixed(precision)}
+                    </b>
+                  </span>
+                );
+              })}
+            </div>
           </>
         ) : (
-          <span className="legend-empty">{periodLabel}蜡烛图</span>
+          <div className="legend-row">
+            <span className="legend-empty">{periodLabel}蜡烛图</span>
+          </div>
         )}
       </div>
 
@@ -256,7 +539,7 @@ export function CandleChart({ data, loading, error, periodLabel }: Props) {
           <div className="chart-overlay error">{error}</div>
         )}
 
-        {!loading && !error && data.length === 0 && (
+        {!loading && !error && rows.length === 0 && (
           <div className="chart-overlay">该时间范围内暂无K线数据</div>
         )}
       </div>

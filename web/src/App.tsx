@@ -5,6 +5,7 @@ import { CandleChart } from "./CandleChart";
 
 type Period = "day" | "week" | "month";
 type RangeKey = "1M" | "3M" | "6M" | "1Y" | "custom";
+type Theme = "light" | "dark";
 
 const periodOptions: Array<{ value: Period; label: string }> = [
   { value: "day", label: "日K" },
@@ -102,7 +103,21 @@ function getInitialSelected(): string {
   }
 }
 
+function getInitialTheme(): Theme {
+  try {
+    const saved = window.localStorage.getItem("tdqt.theme");
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return "dark";
+}
+
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [items, setItems] = useState<WatchItem[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -125,6 +140,16 @@ export default function App() {
   const [klines, setKlines] = useState<Kline[]>([]);
   const [klinesLoading, setKlinesLoading] = useState(false);
   const [klinesError, setKlinesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+
+    try {
+      window.localStorage.setItem("tdqt.theme", theme);
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [theme]);
 
   const loadWatchlist = useCallback(async (silent = false) => {
     if (silent) {
@@ -318,62 +343,39 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M4 17l5-6 4 4 7-9" />
-              <path d="M15 6h5v5" />
-            </svg>
-          </div>
-          <div>
-            <div className="brand-name">TDQT</div>
-            <div className="brand-sub">TalkDuo Quantitative Trading</div>
-          </div>
+          <span className="brand-name">TDQT</span>
+          <span className="brand-sub">TalkDuo Quantitative Trading</span>
         </div>
 
-        <div className="topbar-right">
+        <div className="topbar-actions">
           <span className="updated-at">
-            更新于 {lastUpdated ? formatClock(lastUpdated) : "--:--:--"}
+            {lastUpdated ? `更新于 ${formatClock(lastUpdated)}` : "等待刷新"}
           </span>
           <button
             type="button"
-            className="btn ghost"
+            className="text-action"
             onClick={() => void loadWatchlist(true)}
             disabled={refreshing}
           >
-            <svg
-              className={refreshing ? "spin" : undefined}
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <path d="M21 3v6h-6" />
-            </svg>
             {refreshing ? "刷新中" : "刷新行情"}
+          </button>
+          <button
+            type="button"
+            className="text-action"
+            onClick={() =>
+              setTheme((previous) => (previous === "dark" ? "light" : "dark"))
+            }
+          >
+            {theme === "dark" ? "白底" : "黑底"}
           </button>
         </div>
       </header>
 
       <main className="layout">
-        <aside className="panel watchlist-panel">
+        <aside className="watchlist-panel">
           <div className="panel-head">
             <h1>自选列表</h1>
-            <span className="count-chip">{items.length} 只</span>
+            <span className="count">{items.length} 只</span>
           </div>
 
           <form className="add-form" onSubmit={handleAdd}>
@@ -386,13 +388,13 @@ export default function App() {
                   setAddError(null);
                 }
               }}
-              placeholder="输入股票代码，如 SH510500"
+              placeholder="输入代码，如 SH510500"
               autoComplete="off"
               spellCheck={false}
               aria-label="股票代码"
             />
             <button type="submit" className="btn primary" disabled={adding}>
-              {adding ? "添加中" : "添加自选"}
+              {adding ? "添加中" : "添加"}
             </button>
           </form>
 
@@ -458,7 +460,7 @@ export default function App() {
 
                     <button
                       type="button"
-                      className="icon-btn"
+                      className="remove-btn"
                       title="移出自选"
                       aria-label={`将 ${item.code} 移出自选`}
                       disabled={removingCode === item.code}
@@ -467,23 +469,7 @@ export default function App() {
                         void handleRemove(item);
                       }}
                     >
-                      <svg
-                        width="15"
-                        height="15"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M3 6h18" />
-                        <path d="M8 6V4h8v2" />
-                        <path d="M6 6l1 14h10l1-14" />
-                        <path d="M10 11v6" />
-                        <path d="M14 11v6" />
-                      </svg>
+                      {removingCode === item.code ? "移出中" : "移出"}
                     </button>
                   </div>
                 );
@@ -505,7 +491,7 @@ export default function App() {
           )}
         </aside>
 
-        <section className="panel chart-panel">
+        <section className="chart-panel">
           <div className="chart-head">
             {selectedItem ? (
               <div className="chart-title">
@@ -531,11 +517,11 @@ export default function App() {
                   </span>
                   {selectedItem.quote && (
                     <span className="quote-meta">
-                      最高 {formatPrice(selectedItem.quote.high)}
+                      <span>最高 {formatPrice(selectedItem.quote.high)}</span>
                       <span className="meta-sep" />
-                      最低 {formatPrice(selectedItem.quote.low)}
+                      <span>最低 {formatPrice(selectedItem.quote.low)}</span>
                       <span className="meta-sep" />
-                      昨收 {formatPrice(selectedItem.quote.yesterday)}
+                      <span>昨收 {formatPrice(selectedItem.quote.yesterday)}</span>
                     </span>
                   )}
                 </div>
@@ -543,9 +529,6 @@ export default function App() {
             ) : (
               <div className="chart-title">
                 <h2 className="muted-title">请选择自选股票</h2>
-                <div className="quote-meta">
-                  添加并选中股票后，可查看实时行情与蜡烛图
-                </div>
               </div>
             )}
 
@@ -612,6 +595,7 @@ export default function App() {
                 loading={klinesLoading}
                 error={klinesError}
                 periodLabel={periodLabel}
+                theme={theme}
               />
             ) : (
               <div className="empty chart-empty">
