@@ -128,7 +128,6 @@ export default function App() {
   const [items, setItems] = useState<WatchItem[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [streamState, setStreamState] = useState<StreamState>("connecting");
   const [liveQuote, setLiveQuote] = useState<Quote | null>(null);
@@ -162,9 +161,7 @@ export default function App() {
   }, [theme]);
 
   const loadWatchlist = useCallback(async (silent = false) => {
-    if (silent) {
-      setRefreshing(true);
-    } else {
+    if (!silent) {
       setListLoading(true);
     }
 
@@ -183,9 +180,7 @@ export default function App() {
     } catch (error) {
       setListError(error instanceof Error ? error.message : "加载自选列表失败");
     } finally {
-      if (silent) {
-        setRefreshing(false);
-      } else {
+      if (!silent) {
         setListLoading(false);
       }
     }
@@ -518,14 +513,6 @@ export default function App() {
                 ? "实时连接重连中"
                 : "正在连接实时行情"}
           </span>
-          <button
-            type="button"
-            className="text-action"
-            onClick={() => void loadWatchlist(true)}
-            disabled={refreshing}
-          >
-            {refreshing ? "刷新中" : "刷新行情"}
-          </button>
           <button
             type="button"
             className="text-action"
