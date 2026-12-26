@@ -304,12 +304,23 @@ export function CandleChart({
       timeScale: {
         borderColor: palette.border,
         rightOffset: 3,
-        barSpacing: 7,
-        minBarSpacing: 2,
         lockVisibleTimeRangeOnResize: true,
       },
       localization: {
         locale: "zh-CN",
+      },
+      // 缩放和平移全部复用 lightweight-charts 官方内置交互能力
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: true,
+        axisDoubleClickReset: true,
       },
     });
 
