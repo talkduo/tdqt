@@ -67,6 +67,21 @@ async function main(): Promise<void> {
     await app.register(fastifyStatic, {
       root: webDist,
       wildcard: false,
+      cacheControl: false,
+      etag: false,
+      lastModified: false,
+      setHeaders(response, filePath) {
+        if (path.basename(filePath) === "index.html") {
+          // 入口 HTML 禁止缓存，避免升级后浏览器复用旧资源引用
+          response.setHeader("Cache-Control", "no-store, max-age=0");
+        } else {
+          // 带哈希的静态资源可长期缓存
+          response.setHeader(
+            "Cache-Control",
+            "public, max-age=31536000, immutable"
+          );
+        }
+      },
     });
 
     app.setNotFoundHandler((request, reply) => {
@@ -75,6 +90,12 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (request.url.startsWith("/assets/")) {
+        reply.code(404).type("text/plain; charset=utf-8").send("Not Found");
+        return;
+      }
+
+      reply.header("Cache-Control", "no-store, max-age=0");
       return reply.type("text/html; charset=utf-8").sendFile("index.html");
     });
   } else {
