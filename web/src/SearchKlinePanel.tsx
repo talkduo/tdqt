@@ -8,7 +8,15 @@ import { IntradayChart, type IntradayMode } from "./IntradayChart";
 type Theme = "light" | "dark";
 type KlinePeriod = "day" | "week" | "month";
 type IntradayRange = "realtime" | "today" | "yesterday" | "5D" | "1W";
-type RangeKey = IntradayRange | "1M" | "3M" | "6M" | "1Y";
+type RangeKey =
+  | IntradayRange
+  | "1M"
+  | "3M"
+  | "6M"
+  | "1Y"
+  | "3Y"
+  | "5Y"
+  | "ALL";
 
 const intradayRangeKeys: IntradayRange[] = [
   "realtime",
@@ -50,15 +58,22 @@ const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "3M", label: "近3月" },
   { value: "6M", label: "近6月" },
   { value: "1Y", label: "近1年" },
+  { value: "3Y", label: "近3年" },
+  { value: "5Y", label: "近5年" },
+  { value: "ALL", label: "全部" },
 ];
 
-const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y"];
+const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"];
+const fundOnlyRangeKeys: RangeKey[] = ["3Y", "5Y", "ALL"];
 
 const rangeMonths: Record<Exclude<RangeKey, IntradayRange>, number> = {
   "1M": 1,
   "3M": 3,
   "6M": 6,
   "1Y": 12,
+  "3Y": 36,
+  "5Y": 60,
+  "ALL": 600,
 };
 
 function toDateInput(date: Date): string {
@@ -128,7 +143,11 @@ export function SearchKlinePanel({
   const [rangeKey, setRangeKey] = useState<RangeKey>("3M");
   const isFund = isFundItem(item.code);
   const effectiveRangeKey: RangeKey =
-    isFund && !fundRangeKeys.includes(rangeKey) ? "3M" : rangeKey;
+    isFund && !fundRangeKeys.includes(rangeKey)
+      ? "3M"
+      : !isFund && fundOnlyRangeKeys.includes(rangeKey)
+        ? "3M"
+        : rangeKey;
   const intradayMode = isIntradayRange(effectiveRangeKey)
     ? effectiveRangeKey
     : null;
@@ -138,6 +157,8 @@ export function SearchKlinePanel({
 
   useEffect(() => {
     if (isFund && !fundRangeKeys.includes(rangeKey)) {
+      setRangeKey("3M");
+    } else if (!isFund && fundOnlyRangeKeys.includes(rangeKey)) {
       setRangeKey("3M");
     }
   }, [isFund, rangeKey]);
@@ -276,7 +297,9 @@ export function SearchKlinePanel({
               ? rangeOptions.filter((option) =>
                   fundRangeKeys.includes(option.value)
                 )
-              : rangeOptions
+              : rangeOptions.filter(
+                  (option) => !fundOnlyRangeKeys.includes(option.value)
+                )
             ).map((option) => (
               <button
                 type="button"

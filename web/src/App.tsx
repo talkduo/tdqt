@@ -21,7 +21,16 @@ import { SettingsPage } from "./SettingsPage";
 type Period = "minute" | "five_day" | "day" | "week" | "month";
 type KlinePeriod = Exclude<Period, "minute" | "five_day">;
 type IntradayRange = "realtime" | "today" | "yesterday" | "5D" | "1W";
-type RangeKey = IntradayRange | "1M" | "3M" | "6M" | "1Y" | "custom";
+type RangeKey =
+  | IntradayRange
+  | "1M"
+  | "3M"
+  | "6M"
+  | "1Y"
+  | "3Y"
+  | "5Y"
+  | "ALL"
+  | "custom";
 type Theme = "light" | "dark";
 type StreamState = "connecting" | "live" | "reconnecting";
 type View = "market" | "search" | "settings";
@@ -35,7 +44,8 @@ const periodOptions: Array<{ value: Period; label: string }> = [
 ];
 
 const klinePeriods: KlinePeriod[] = ["day", "week", "month"];
-const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y"];
+const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"];
+const fundOnlyRangeKeys: RangeKey[] = ["3Y", "5Y", "ALL"];
 
 function isFundCode(code: string): boolean {
   return code.startsWith("OF");
@@ -67,6 +77,9 @@ const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "3M", label: "近3月" },
   { value: "6M", label: "近6月" },
   { value: "1Y", label: "近1年" },
+  { value: "3Y", label: "近3年" },
+  { value: "5Y", label: "近5年" },
+  { value: "ALL", label: "全部" },
   { value: "custom", label: "自定义" },
 ];
 
@@ -87,6 +100,9 @@ const rangeMonths: Record<Exclude<RangeKey, "custom" | IntradayRange>, number> =
   "3M": 3,
   "6M": 6,
   "1Y": 12,
+  "3Y": 36,
+  "5Y": 60,
+  "ALL": 600,
 };
 
 function toDateInput(date: Date): string {
@@ -1060,7 +1076,7 @@ export default function App() {
   const isFundSelected = selectedItem?.market === "OF";
   const visibleRangeOptions = isFundSelected
     ? rangeOptions.filter((option) => fundRangeKeys.includes(option.value))
-    : rangeOptions;
+    : rangeOptions.filter((option) => !fundOnlyRangeKeys.includes(option.value));
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "";
   const currentRange =
@@ -1074,6 +1090,8 @@ export default function App() {
   const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
   useEffect(() => {
     if (isFundSelected && !fundRangeKeys.includes(rangeKey)) {
+      setRangeKey("3M");
+    } else if (!isFundSelected && fundOnlyRangeKeys.includes(rangeKey)) {
       setRangeKey("3M");
     }
   }, [isFundSelected, rangeKey]);
