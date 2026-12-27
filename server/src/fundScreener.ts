@@ -17,6 +17,8 @@ export type FundRankingItem = {
   return3m: number | null;
   return6m: number | null;
   return1y: number | null;
+  return2y?: number | null;
+  return3y?: number | null;
   returnYtd: number | null;
   returnSince: number | null;
   inceptionDate: string;
@@ -236,6 +238,8 @@ type RawAkshareFund = {
   return3m?: unknown;
   return6m?: unknown;
   return1y?: unknown;
+  return2y?: unknown;
+  return3y?: unknown;
   returnYtd?: unknown;
   returnSince?: unknown;
   inceptionDate?: unknown;
@@ -289,6 +293,8 @@ function mapAkshareItem(
     return3m: toNumber(raw.return3m),
     return6m: toNumber(raw.return6m),
     return1y: toNumber(raw.return1y),
+    return2y: toNumber(raw.return2y),
+    return3y: toNumber(raw.return3y),
     returnYtd: toNumber(raw.returnYtd),
     returnSince: toNumber(raw.returnSince),
     inceptionDate: String(raw.inceptionDate ?? ""),
@@ -433,6 +439,8 @@ async function fetchRanking(ft: string): Promise<{
         return3m: toNumber(row[9]),
         return6m: toNumber(row[10]),
         return1y: toNumber(row[11]),
+        return2y: toNumber(row[12]),
+        return3y: toNumber(row[13]),
         returnYtd: toNumber(row[14]),
         returnSince: toNumber(row[15]),
         inceptionDate: String(row[16] ?? ""),
@@ -489,6 +497,32 @@ function normalizeRatio(value: number | undefined, fallback: number): number {
   }
 
   return value > 1 ? value / 100 : value;
+}
+
+function fundSatisfiesMinAge(
+  item: FundRankingItem,
+  minAgeYears: number
+): boolean {
+  if (!Number.isFinite(minAgeYears) || minAgeYears <= 0) {
+    return true;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(item.inceptionDate)) {
+    const cutoff = new Date();
+    cutoff.setFullYear(cutoff.getFullYear() - Math.ceil(minAgeYears));
+    return item.inceptionDate <= cutoff.toISOString().slice(0, 10);
+  }
+
+  // AkShare 排行未直接提供成立日期；近 N 年收益存在即说明基金已运作满 N 年
+  const inferredAgeYears =
+    item.return3y !== null && item.return3y !== undefined
+      ? 3
+      : item.return2y !== null && item.return2y !== undefined
+        ? 2
+        : item.return1y !== null && item.return1y !== undefined
+          ? 1
+          : 0;
+  return inferredAgeYears >= minAgeYears;
 }
 
 function pickCandidatePool(
@@ -583,7 +617,12 @@ export async function screenFunds(
   const positiveRatioMin = normalizeRatio(minValue("positiveRatioMin"), 0.7);
   const maxDrawdownMax = minValue("maxDrawdownMax") ?? 2;
   const limitRaw = minValue("limit") ?? 50;
-  const limit = Math.min(100, Math.max(1, Math.floor(limitRaw)));
+  const limit = Math.min(5000, Math.max(1, Math.floor(limitRaw)));
+  const minAgeYears =
+    minValue("minAgeYears") ??
+    minValue("existYearsMin") ??
+    minValue("inceptionYearsMin") ??
+    minValue("establishedYearsMin");
   const candidatePool = Math.min(
     160,
     Math.max(20, Math.floor(minValue("candidatePool") ?? 120))
@@ -626,7 +665,18 @@ export async function screenFunds(
     );
   }
 
+  const navAbove = minValue("navAbove");
+  const navBelow = minValue("navBelow");
+
   candidates = candidates.filter((item) => {
+    if (navAbove !== undefined && item.nav <= navAbove + 1e-9) {
+      return false;
+    }
+
+    if (navBelow !== undefined && item.nav >= navBelow - 1e-9) {
+      return false;
+    }
+
     if (!inRange(item.nav, minValue("navMin"), minValue("navMax"))) {
       return false;
     }
@@ -655,6 +705,13 @@ export async function screenFunds(
       return false;
     }
 
+    if (
+      minAgeYears !== undefined &&
+      !fundSatisfiesMinAge(item, minAgeYears)
+    ) {
+      return false;
+    }
+
     return true;
   });
 
@@ -662,6 +719,7 @@ export async function screenFunds(
   const filters: Record<string, unknown> = {
     source: ranking.source,
     fundType: typeInfo.label,
+    minAgeYears: minAgeYears || undefined,
     stableDays: stableDays || undefined,
     stableReturnMin: stableDays ? stableReturnMin : undefined,
     stableReturnMax: stableDays ? stableReturnMax : undefined,

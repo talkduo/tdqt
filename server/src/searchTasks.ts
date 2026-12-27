@@ -249,7 +249,7 @@ export async function startSearchTask(
       }
 
       if (mode === "replace") {
-        entry.task.items = items.slice(0, 100);
+        entry.task.items = items.slice(0, 5000);
       } else {
         const merged = new Map<string, AiSearchItem>();
 
@@ -261,12 +261,12 @@ export async function startSearchTask(
           merged.set(item.code, item);
         }
 
-        entry.task.items = [...merged.values()].slice(0, 100);
+        entry.task.items = [...merged.values()].slice(0, 5000);
       }
 
       entry.task.updatedAt = new Date().toISOString();
       queuePersist(entry);
-      emit(entry, { type: "items", mode, items: items.slice(0, 100) });
+      emit(entry, { type: "items", mode, items: items.slice(0, 5000) });
     },
     onSteps: (steps) => {
       if (active.get(id) !== entry) {
@@ -287,7 +287,7 @@ export async function startSearchTask(
       entry.task.status = "done";
       entry.task.stage = null;
       entry.task.answer = result.answer;
-      entry.task.items = result.items.slice(0, 100);
+      entry.task.items = result.items.slice(0, 5000);
       entry.task.steps = result.steps;
       entry.task.error = null;
       entry.task.updatedAt = new Date().toISOString();

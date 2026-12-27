@@ -370,7 +370,7 @@ export function SearchPage({
 
           updateTask({
             ...current,
-            items: nextItems.slice(0, 100),
+            items: nextItems.slice(0, 5000),
             updatedAt: new Date().toISOString(),
           });
           return;

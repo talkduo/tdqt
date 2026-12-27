@@ -841,7 +841,7 @@ export const aiTools: ToolDefinition[] = [
     function: {
       name: "screen_funds",
       description:
-        "筛选公募基金（场外基金净值与区间收益排行），支持按基金类型、净值、近1周/1月/3月/6月/1年收益率范围过滤；指定 stableDays 时逐只读取最近 N 个交易日净值，计算区间累计收益、上涨天数比例和最大回撤，用于筛选“过去 N 个交易日/周稳定盈利”的基金，例如过去2周约10个交易日传 stableDays=10。",
+        "筛选公募基金（场外基金净值与区间收益排行），支持按基金类型、单位净值、成立年限、近1周/1月/3月/6月/1年收益率范围过滤；需要完整清单时 limit 可传 5000。指定 stableDays 时逐只读取最近 N 个交易日净值，计算区间累计收益、上涨天数比例和最大回撤，用于筛选“过去 N 个交易日/周稳定盈利”的基金，例如过去2周约10个交易日传 stableDays=10。",
       parameters: {
         type: "object",
         properties: {
@@ -851,8 +851,21 @@ export const aiTools: ToolDefinition[] = [
               "基金类型：股票型、混合型、债券型、指数型、QDII、FOF、全部；默认全部。仅在用户明确指定类型时填写",
           },
           keyword: { type: "string", description: "基金代码或名称关键字" },
-          navMin: { type: "number", description: "单位净值下限" },
-          navMax: { type: "number", description: "单位净值上限" },
+          navMin: { type: "number", description: "单位净值下限（含）" },
+          navMax: { type: "number", description: "单位净值上限（含）" },
+          navAbove: {
+            type: "number",
+            description: "单位净值严格大于该值（不含边界），用于“高于/大于 X 元”",
+          },
+          navBelow: {
+            type: "number",
+            description: "单位净值严格小于该值（不含边界），用于“低于/小于 X 元”",
+          },
+          minAgeYears: {
+            type: "integer",
+            description:
+              "基金成立/存在年限下限（年），如“存在3年/成立满3年”传 3。基于成立日期或近1/2/3年收益数据可得性判断",
+          },
           dayPercentMin: { type: "number", description: "最新交易日涨跌幅下限（%）" },
           dayPercentMax: { type: "number", description: "最新交易日涨跌幅上限（%）" },
           return1wMin: { type: "number", description: "近1周收益率下限（%）" },
@@ -903,7 +916,11 @@ export const aiTools: ToolDefinition[] = [
             description: "排序字段；稳定性分析时默认按稳定性与区间收益排序",
           },
           sortOrder: { type: "string", enum: ["asc", "desc"], description: "排序方向，默认 desc" },
-          limit: { type: "integer", description: "返回数量，默认 50，最大 100" },
+          limit: {
+            type: "integer",
+            description:
+              "返回数量，默认 50，最大 5000；需要完整匹配清单或覆盖整个净值区间时请传 5000",
+          },
           candidatePool: {
             type: "integer",
             description: "稳定性分析最多检查的候选基金数量，默认 120，最大 160",
@@ -1741,7 +1758,10 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 7. 用户提到基金、净值、基民、ETF 联接等基金相关检索时，必须调用 screen_funds 或 get_fund_quote；不要声称没有基金数据接口或不能筛选基金。
 8. 基金稳定性/稳定盈利查询：将“过去 N 周”换算为交易日传入 stableDays（1周≈5、2周≈10、1个月≈20），默认 stableReturnMin=0、positiveRatioMin=0.7、maxDrawdownMax=2；用户有明确收益区间、回撤或上涨天数要求时按其调整。回答需说明稳定性的判定口径（区间累计收益、上涨天数比例、最大回撤）和净值截止日期。
 9. 基金区间收益、类型筛选使用 screen_funds 的 return1w/1m/3m/6m/1y 等参数；场外基金只有最新公布净值而非盘中实时估值，不要编造实时估值。
-10. 货币基金没有单位净值走势，展示 7 日年化收益率与万份收益；场内 ETF/LOF 以 SH/SZ 代码展示并沿用股票实时行情。`;
+10. 货币基金没有单位净值走势，展示 7 日年化收益率与万份收益；场内 ETF/LOF 以 SH/SZ 代码展示并沿用股票实时行情。
+11. 用户要求“成立/存在 N 年以上”时，必须给 screen_funds 传 minAgeYears=N（基于成立日期或近 N 年收益数据可得性判断，回答中需说明该口径，不要声称无法筛选）。
+12. 用户要求完整清单或宽泛条件（如单位净值低于1元、0.1-0.9元、某一类型全部基金）时，必须将 screen_funds 的 limit 设为 5000 以返回全部匹配项，不得只取前100只示例；回答中说明匹配总数、单位净值范围和筛选口径，完整列表已在检索页展示。
+13. 单位净值严格边界：低于/小于 X 元使用 navBelow=X，高于/大于 X 元使用 navAbove=X，X 到 Y 元区间使用 navMin/navMax。“低于1元”必须传 navBelow=1，不能传 navMax=1，避免净值恰好等于1元的货币基金混入。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
   if (/(?:基金|净值)/.test(userQuery)) {
@@ -1807,7 +1827,7 @@ export async function runAiSearch(
   };
   const emitItems = (mode: "replace" | "append" = "replace") => {
     progress?.onItems?.(
-      Array.from(stockStore.values()).slice(0, 100),
+      Array.from(stockStore.values()).slice(0, 5000),
       mode
     );
   };
@@ -1838,7 +1858,7 @@ export async function runAiSearch(
       const answer = (message.content || "").trim() || "检索已完成。";
       return {
         answer,
-        items: Array.from(stockStore.values()).slice(0, 100),
+        items: Array.from(stockStore.values()).slice(0, 5000),
         steps,
       };
     }
@@ -1956,7 +1976,7 @@ export async function runAiSearch(
   return {
     answer:
       "AI 调用工具次数已达到上限。请尝试补充更明确的条件（如市场、价格区间、涨跌幅范围、时间范围）。",
-    items: Array.from(stockStore.values()).slice(0, 100),
+    items: Array.from(stockStore.values()).slice(0, 5000),
     steps,
   };
 }
