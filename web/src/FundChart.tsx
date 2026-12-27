@@ -190,12 +190,63 @@ export function FundChart({ code, from, to, theme }: Props) {
     chartRef.current = chart;
     lineRef.current = series;
 
+    // 鼠标悬浮只根据 X 轴吸附到最近净值点，纵向十字线固定在折线净值位置
+    const handlePointerMove = (event: MouseEvent) => {
+      const list = pointsRef.current;
+
+      if (list.length === 0) {
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const timeScale = chart.timeScale();
+
+      if (x < 0 || x > timeScale.width() || y < 0 || y > rect.height) {
+        chart.clearCrosshairPosition();
+        setHoverIndex(null);
+        return;
+      }
+
+      const logical = timeScale.coordinateToLogical(x);
+
+      if (logical === null) {
+        chart.clearCrosshairPosition();
+        setHoverIndex(null);
+        return;
+      }
+
+      const index = Math.min(
+        list.length - 1,
+        Math.max(0, Math.round(logical))
+      );
+      const point = list[index];
+
+      if (!point) {
+        return;
+      }
+
+      setHoverIndex(index);
+      chart.setCrosshairPosition(point.nav, point.date as Time, series);
+    };
+
+    const handlePointerLeave = () => {
+      chart.clearCrosshairPosition();
+      setHoverIndex(null);
+    };
+
+    container.addEventListener("mousemove", handlePointerMove);
+    container.addEventListener("mouseleave", handlePointerLeave);
+
     const resizeObserver = new ResizeObserver(() => {
       chart.applyOptions({ width: container.clientWidth });
     });
     resizeObserver.observe(container);
 
     return () => {
+      container.removeEventListener("mousemove", handlePointerMove);
+      container.removeEventListener("mouseleave", handlePointerLeave);
       resizeObserver.disconnect();
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       chart.remove();
