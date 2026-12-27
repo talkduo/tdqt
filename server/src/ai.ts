@@ -1,6 +1,7 @@
 import { query } from "./db";
 import { getCachedKlines } from "./klines";
 import {
+  getMarketStatus,
   screenStocks,
   type ScreenFilters,
   type StockSnapshot,
@@ -594,6 +595,21 @@ function compactSnapshot(item: StockSnapshot) {
   };
 }
 
+function marketCapArg(value: unknown): number | undefined {
+  const parsed = numArg(value);
+
+  if (parsed === undefined || parsed === null) {
+    return undefined;
+  }
+
+  // 工具约定单位为元；若模型传入“亿元”量级的数值（如 500），转换为元
+  if (parsed > 0 && parsed < 1_000_000) {
+    return parsed * 100_000_000;
+  }
+
+  return parsed;
+}
+
 function extractScreenArgs(args: Record<string, unknown>): ScreenFilters {
   return {
     market: strArg(args.market),
@@ -621,8 +637,8 @@ function extractScreenArgs(args: Record<string, unknown>): ScreenFilters {
     peMax: numArg(args.peMax),
     pbMin: numArg(args.pbMin),
     pbMax: numArg(args.pbMax),
-    marketCapMin: numArg(args.marketCapMin),
-    marketCapMax: numArg(args.marketCapMax),
+    marketCapMin: marketCapArg(args.marketCapMin),
+    marketCapMax: marketCapArg(args.marketCapMax),
     sortBy: strArg(args.sortBy),
     sortOrder: args.sortOrder === "asc" ? "asc" : "desc",
     limit: numArg(args.limit),
@@ -689,7 +705,7 @@ export const aiTools: ToolDefinition[] = [
     function: {
       name: "screen_stocks",
       description:
-        "按条件筛选 A 股全市场实时行情快照，返回匹配股票列表及总数。支持价格、当日涨跌幅、振幅、近60日涨跌幅（约2个月涨跌幅，单位%）、年初至今涨跌幅、成交量、成交额、换手率、市盈率、市净率、总市值等条件。",
+        "按条件筛选 A 股全市场最新交易日行情快照，返回匹配股票列表及总数。支持价格、当日涨跌幅、振幅、近60日涨跌幅（约2个月涨跌幅，单位%）、年初至今涨跌幅、成交量、成交额、换手率、市盈率、市净率、总市值等条件。",
       parameters: {
         type: "object",
         properties: {
@@ -718,8 +734,14 @@ export const aiTools: ToolDefinition[] = [
           peMax: { type: "number", description: "市盈率上限" },
           pbMin: { type: "number", description: "市净率下限" },
           pbMax: { type: "number", description: "市净率上限" },
-          marketCapMin: { type: "number", description: "总市值下限（元）" },
-          marketCapMax: { type: "number", description: "总市值上限（元）" },
+          marketCapMin: {
+            type: "number",
+            description: "总市值下限（元），例如 500 亿元传 50000000000",
+          },
+          marketCapMax: {
+            type: "number",
+            description: "总市值上限（元），例如 1000 亿元传 100000000000",
+          },
           sortBy: {
             type: "string",
             enum: [
@@ -756,7 +778,7 @@ export const aiTools: ToolDefinition[] = [
     function: {
       name: "match_price_levels",
       description:
-        "按条件选出一批候选股票后，逐只读取近 N 个月日 K 线（前复权开/高/低/收），检查历史价格中是否存在指定价格集合，例如 {9.143, 9.168}。用于检索价格历史中包含某些特定价位的股票。默认容差 0.001；用户未要求放宽时不要反复放宽容差重试，严格匹配为 0 时直接如实报告。",
+        "按条件选出一批候选股票后，逐只读取近 N 个月日 K 线（前复权开/高/低/收），检查历史价格中是否存在指定价格集合，例如 {9.143, 9.168}。用于检索价格历史中包含某些特定价位的股票。默认容差 0.005（兼容 A 股 0.01 元最小变动价位与三位小数价位）；用户未要求放宽时不要反复放宽容差重试，严格匹配为 0 时直接如实报告。",
       parameters: {
         type: "object",
         required: ["levels"],
@@ -778,7 +800,7 @@ export const aiTools: ToolDefinition[] = [
           },
           tolerance: {
             type: "number",
-            description: "价格匹配绝对容差，默认 0.001",
+            description: "价格匹配绝对容差，默认 0.005",
           },
           maxCandidates: {
             type: "integer",
@@ -909,8 +931,17 @@ async function executeMatchPriceLevels(
 
   const monthsRaw = numArg(args.months) ?? 2;
   const months = Math.min(24, Math.max(1, monthsRaw));
-  const toleranceRaw = numArg(args.tolerance) ?? 0.001;
-  const tolerance = Math.min(1, Math.max(0, toleranceRaw));
+  const toleranceRaw = numArg(args.tolerance) ?? 0.005;
+  // 三位小数价位按 A 股 0.01 元最小变动价位匹配，至少使用半个最小变动价位容差
+  const subCentTolerance = levels.some(
+    (level) => Math.abs(level * 100 - Math.round(level * 100)) > 1e-6
+  )
+    ? 0.005
+    : 0;
+  const tolerance = Math.min(
+    1,
+    Math.max(0, toleranceRaw, subCentTolerance)
+  );
   const matchMode = args.matchMode === "any" ? "any" : "all";
   const maxCandidatesRaw = numArg(args.maxCandidates) ?? 100;
   const maxCandidates = Math.min(
@@ -933,7 +964,51 @@ async function executeMatchPriceLevels(
   let matchedCount = 0;
   hooks?.onStart?.(candidates.length);
 
-  const results = await mapLimit(candidates, 8, async (item) => {
+  const minDistanceToLevel = (
+    rows: Array<{ open: number; high: number; low: number; close: number }>,
+    level: number
+  ) => {
+    let minDistance = Number.POSITIVE_INFINITY;
+
+    for (const row of rows) {
+      for (const field of ["close", "high", "low", "open"] as const) {
+        const distance = Math.abs(row[field] - level);
+
+        if (distance < minDistance) {
+          minDistance = distance;
+        }
+      }
+    }
+
+    return minDistance;
+  };
+
+  const findByLevel = (
+    rows: Array<{
+      date: string;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+    }>,
+    level: number
+  ): LevelMatchDetail | null => {
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const row = rows[index];
+
+      for (const field of ["close", "high", "low", "open"] as const) {
+        const value = row[field];
+
+        if (Math.abs(value - level) <= tolerance) {
+          return { level, date: row.date, field, value };
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const results = await mapLimit(candidates, 6, async (item) => {
     if (hooks?.signal?.aborted) {
       checkedCount += 1;
       hooks?.onProgress?.(checkedCount, candidates.length, matchedCount);
@@ -941,29 +1016,70 @@ async function executeMatchPriceLevels(
     }
 
     try {
-      const rows = await fetchKlines(item.code, {
-        period: "day",
-        adjust: "qfq",
-        from,
-        to,
-      });
+      // 不复权接口稳定且不限频，先用它做粗筛；仅对接近目标价位的候选再请求前复权数据核对
+      let rawRows: Array<{
+        date: string;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+      }> = [];
+
+      try {
+        rawRows = await fetchKlines(item.code, {
+          period: "day",
+          adjust: "none",
+          from,
+          to,
+        });
+      } catch {
+        rawRows = [];
+      }
+
+      const nearThreshold = (level: number) => Math.max(0.05, level * 0.02);
+      const isNearCandidate =
+        rawRows.length === 0
+          ? true
+          : matchMode === "all"
+            ? levels.every(
+                (level) =>
+                  minDistanceToLevel(rawRows, level) <= nearThreshold(level)
+              )
+            : levels.some(
+                (level) =>
+                  minDistanceToLevel(rawRows, level) <= nearThreshold(level)
+              );
+
+      if (!isNearCandidate) {
+        return null;
+      }
+
+      let rows = rawRows;
+
+      try {
+        const adjustedRows = await fetchKlines(item.code, {
+          period: "day",
+          adjust: "qfq",
+          from,
+          to,
+        });
+
+        if (adjustedRows.length > 0) {
+          rows = adjustedRows;
+        }
+      } catch {
+        // 前复权接口限频或不可用时，退回不复权数据继续匹配
+      }
+
+      if (rows.length === 0) {
+        failedCount += 1;
+        return null;
+      }
+
       const matchedLevels: LevelMatchDetail[] = [];
 
       for (const level of levels) {
-        let found: LevelMatchDetail | null = null;
-
-        for (let index = rows.length - 1; index >= 0 && !found; index -= 1) {
-          const row = rows[index];
-
-          for (const field of ["close", "high", "low", "open"] as const) {
-            const value = row[field];
-
-            if (Math.abs(value - level) <= tolerance) {
-              found = { level, date: row.date, field, value };
-              break;
-            }
-          }
-        }
+        const found = findByLevel(rows, level);
 
         if (found) {
           matchedLevels.push(found);
@@ -1058,10 +1174,13 @@ async function executeTool(
 ): Promise<ToolExecution> {
   if (name === "screen_stocks") {
     const result = await screenStocks(extractScreenArgs(args));
+    const market = await getMarketStatus();
     return {
       result: {
         total: result.total,
         updatedAt: result.updatedAt,
+        dataDate: market.latestTradingDate,
+        marketPhase: market.phase,
         items: result.items.map(compactSnapshot),
       },
       summary: `筛选命中 ${result.total} 只，返回 ${result.items.length} 只`,
@@ -1343,9 +1462,9 @@ function collectToolItems(
 
 const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票检索助手。你可以调用内置接口获取真实数据并给出结果。
 可用工具：
-- screen_stocks：按条件筛选全市场 A 股实时行情快照（最新价、当日涨跌幅、振幅、近60日涨跌幅[约2个月涨跌幅]、年初至今涨跌幅、成交量、成交额、换手率、市盈率、市净率、市值等）。
+- screen_stocks：按条件筛选全市场 A 股最新交易日行情快照（最新价、当日涨跌幅、振幅、近60日涨跌幅[约2个月涨跌幅]、年初至今涨跌幅、成交量、成交额、换手率、市盈率、市净率、市值等）。
 - match_price_levels：先按条件筛选候选股，再逐只检查近 N 个月日K线（前复权）中是否出现指定价格集合，例如 {9.143, 9.168}。
-- get_stock_quote：查询实时行情。
+- get_stock_quote：查询个股快照行情。
 - get_stock_klines：查询 K 线。
 
 规则：
@@ -1353,7 +1472,17 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票检�
 2. “涨度/涨幅在2到3之间”按百分比理解；2个月涨跌幅用 change60dMin=2、change60dMax=3（60日涨跌幅）。
 3. 用户提到历史价格集合子集（如存在子集合 {9.143, 9.168}）时，调用 match_price_levels，把数值数组传给 levels，时间范围传给 months，默认 matchMode=all，并把涨跌幅等条件一起传入。
 4. 若候选过多可缩小条件；若严格匹配结果为 0，直接如实说明未找到匹配股票，不要反复放宽容差或重复调用同一工具；如确需放宽条件，最多再试 1 次并在回答中明确说明实际执行的容差、条件、数据时间和结果数量。
-5. 最终用中文简洁回答，列出匹配股票的代码、名称、最新价、涨跌幅和匹配说明；不要给出投资建议。`;
+5. 最终用中文简洁回答，列出匹配股票的代码、名称、最新价、涨跌幅和匹配说明；不要给出投资建议。
+6. 回答行情数据时必须写明数据对应的最新交易日，休市时不要使用“实时行情”等表述；涨跌幅、换手率等均为最新交易日数据。`;
+
+function isTodayIntradayQuery(userQuery: string): boolean {
+  const mentionsToday = /(?:今日|今天|当天|当日)/.test(userQuery);
+  const mentionsIntradayMetric =
+    /(?:涨幅|涨跌幅|涨跌|换手率|换手|振幅|成交量|成交额|量比|最新价|现价|涨停|跌停|开盘|收盘)/.test(
+      userQuery
+    );
+  return mentionsToday && mentionsIntradayMetric;
+}
 
 export async function runAiSearch(
   userQuery: string,
@@ -1365,8 +1494,34 @@ export async function runAiSearch(
     throw new StockInputError("请先在「设置」页配置 AI 接口（兼容 OpenAI）");
   }
 
+  const market = await getMarketStatus();
+
+  if (isTodayIntradayQuery(userQuery) && market.phase !== "trading") {
+    const closedText =
+      market.phase === "preopen"
+        ? `今日（${market.today}，${market.weekday}）尚未开盘，暂无当日行情数据`
+        : `今日（${market.today}，${market.weekday}）A 股休市，没有当日行情数据`;
+    const answer =
+      `${closedText}，无法按“今日涨幅/换手率”等当日指标筛选股票。` +
+      `最新交易日为 ${market.latestTradingDate}；如需按最近交易日筛选，请将“今日”改为“${market.latestTradingDate}”或“最近交易日”。`;
+    const step: AiSearchStep = {
+      tool: "market_status",
+      summary:
+        market.phase === "preopen"
+          ? `今日尚未开盘，最新交易日 ${market.latestTradingDate}`
+          : `今日休市，最新交易日 ${market.latestTradingDate}`,
+    };
+    progress?.onSteps?.([step]);
+    return { answer, items: [], steps: [step] };
+  }
+
+  const marketContext =
+    `当前日期：${market.today}（${market.weekday}），市场状态：` +
+    `${market.phase === "trading" ? "交易中/当日行情可用" : market.phase === "preopen" ? "尚未开盘" : "休市"}，` +
+    `行情快照对应的最新交易日：${market.latestTradingDate}。` +
+    "涨跌幅、换手率、成交量、市值等快照数据均属于该最新交易日，回答时必须注明数据交易日，不要将历史交易日数据冒充“今日”数据。";
   const messages: ChatMessage[] = [
-    { role: "system", content: systemPrompt },
+    { role: "system", content: `${systemPrompt}\n\n${marketContext}` },
     { role: "user", content: userQuery },
   ];
   const steps: AiSearchStep[] = [];

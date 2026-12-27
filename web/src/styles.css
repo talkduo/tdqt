@@ -2269,3 +2269,10 @@ body.resizing {
   letter-spacing: 0.5px;
   white-space: nowrap;
 }
+
+
+.search-empty-explain {
+  text-align: left;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}

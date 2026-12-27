@@ -290,11 +290,120 @@ function computeCount(period: KlinePeriod, from?: string): number {
   return Math.min(800, Math.max(20, count));
 }
 
+async function fetchTencentAdjustedKlines(
+  code: string,
+  period: KlinePeriod,
+  adjust: Exclude<KlineAdjust, "none">,
+  count: number
+): Promise<KlineRow[]> {
+  const apiCode = code.toLowerCase();
+  const param = `${apiCode},${period},,,${count},${adjust}`;
+  const hosts = [
+    `https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=${param}`,
+    `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${param}`,
+  ];
+  let payload: { data?: Record<string, Record<string, unknown>> } | null = null;
+  let lastError: unknown = null;
+
+  for (const url of hosts) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          Referer: "https://gu.qq.com/",
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (!response.ok) {
+        lastError = new StockUpstreamError(
+          `K 线数据源返回异常（HTTP ${response.status}）`
+        );
+        continue;
+      }
+
+      const text = await response.text();
+
+      if (text.trimStart().startsWith("<")) {
+        lastError = new StockUpstreamError("K 线数据源被上游防火墙拦截");
+        continue;
+      }
+
+      const parsed = JSON.parse(text) as {
+        data?: Record<string, Record<string, unknown>>;
+      };
+
+      if (parsed.data?.[apiCode]) {
+        payload = parsed;
+        break;
+      }
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (!payload) {
+    throw lastError instanceof Error
+      ? lastError
+      : new StockUpstreamError("K 线数据源暂时不可用");
+  }
+
+  const node = payload.data?.[apiCode];
+  const candidateKeys = [
+    `${adjust}${period}`,
+    `${adjust}_${period}`,
+    period,
+  ];
+  let rows: unknown[] = [];
+
+  for (const key of candidateKeys) {
+    const value = node?.[key];
+
+    if (Array.isArray(value) && value.length > 0) {
+      rows = value;
+      break;
+    }
+  }
+
+  return rows
+    .map((entry) => {
+      if (!Array.isArray(entry)) {
+        return null;
+      }
+
+      const [date, open, close, high, low, volume] = entry as unknown[];
+      const row: KlineRow = {
+        date: String(date ?? ""),
+        open: Number(open),
+        close: Number(close),
+        high: Number(high),
+        low: Number(low),
+        source: "tencent",
+      };
+
+      if (volume !== undefined && volume !== null) {
+        row.volume = Number(volume);
+      }
+
+      return row;
+    })
+    .filter((row): row is KlineRow => {
+      if (!row || !row.date) {
+        return false;
+      }
+
+      return [row.open, row.close, row.high, row.low].every((value) =>
+        Number.isFinite(value)
+      );
+    });
+}
+
 export async function fetchKlines(
   code: string,
   query: KlineQuery
 ): Promise<KlineRow[]> {
-  let rows: KlineRow[];
+  let rows: KlineRow[] = [];
 
   const count =
     query.count !== undefined && Number.isFinite(query.count)
@@ -302,13 +411,26 @@ export async function fetchKlines(
       : computeCount(query.period, query.from);
 
   try {
-    rows = await withTimeout(
-      stocks.auto.getKlines(code, {
-        period: query.period,
-        adjust: query.adjust,
-        count,
-      })
-    );
+    if (query.adjust !== "none") {
+      // stock-api 的腾讯复权接口域名可能被 WAF 拦截，优先走可用的腾讯复权行情域名
+      try {
+        rows = await withTimeout(
+          fetchTencentAdjustedKlines(code, query.period, query.adjust, count)
+        );
+      } catch {
+        rows = [];
+      }
+    }
+
+    if (rows.length === 0) {
+      rows = await withTimeout(
+        stocks.auto.getKlines(code, {
+          period: query.period,
+          adjust: query.adjust,
+          count,
+        })
+      );
+    }
   } catch (error) {
     if (error instanceof StockUpstreamError) {
       throw error;

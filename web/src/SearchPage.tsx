@@ -841,7 +841,9 @@ export function SearchPage({
           )}
 
           {task.items.length === 0 && task.status === "done" && (
-            <div className="settings-empty">未找到匹配的股票</div>
+            <div className="settings-empty search-empty-explain">
+              {task.answer?.trim() || "未找到匹配的股票"}
+            </div>
           )}
 
           {task.items.length === 0 && task.status === "error" && (

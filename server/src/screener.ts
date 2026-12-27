@@ -1,4 +1,4 @@
-import { StockUpstreamError } from "./stocks";
+import { fetchQuotesFast, StockUpstreamError } from "./stocks";
 
 export type StockSnapshot = {
   code: string;
@@ -507,4 +507,123 @@ export async function screenStocks(
     updatedAt: new Date().toISOString(),
     items: filtered.slice(0, limit),
   };
+}
+
+export type MarketStatus = {
+  today: string;
+  weekday: string;
+  time: string;
+  latestTradingDate: string;
+  phase: "trading" | "preopen" | "closed";
+  isTradingDay: boolean;
+};
+
+let marketStatusCache: { at: number; value: MarketStatus } | null = null;
+const marketStatusTtlMs = 30_000;
+const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function getShanghaiNow(now: Date): {
+  date: string;
+  time: string;
+  weekday: string;
+} {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = formatter.formatToParts(now);
+  const values: Record<string, string> = {};
+
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      values[part.type] = part.value;
+    }
+  }
+
+  const year = Number(values.year);
+  const month = Number(values.month);
+  const day = Number(values.day);
+  const date = `${values.year}-${values.month}-${values.day}`;
+  const weekday = weekdays[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
+  return { date, time: `${values.hour}:${values.minute}`, weekday };
+}
+
+export async function getMarketStatus(): Promise<MarketStatus> {
+  if (
+    marketStatusCache &&
+    Date.now() - marketStatusCache.at < marketStatusTtlMs
+  ) {
+    return marketStatusCache.value;
+  }
+
+  const now = getShanghaiNow(new Date());
+  const weekdayIndex = new Date(
+    Date.UTC(
+      Number(now.date.slice(0, 4)),
+      Number(now.date.slice(5, 7)) - 1,
+      Number(now.date.slice(8, 10))
+    )
+  ).getUTCDay();
+  const isWeekend = weekdayIndex === 0 || weekdayIndex === 6;
+  let latestTradingDate = "";
+
+  try {
+    const result = await fetchQuotesFast(["SH000001"]);
+    const timestamp = result["SH000001"]?.quote?.timestamp ?? "";
+    const match = timestamp.match(/^(\d{4}-\d{2}-\d{2})/);
+
+    if (match) {
+      latestTradingDate = match[1];
+    }
+  } catch {
+    // 指数行情不可用时回退为按周末与时间判断
+  }
+
+  if (!latestTradingDate) {
+    if (isWeekend) {
+      const d = new Date(
+        Date.UTC(
+          Number(now.date.slice(0, 4)),
+          Number(now.date.slice(5, 7)) - 1,
+          Number(now.date.slice(8, 10))
+        )
+      );
+
+      do {
+        d.setUTCDate(d.getUTCDate() - 1);
+      } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+
+      latestTradingDate = d.toISOString().slice(0, 10);
+    } else {
+      latestTradingDate = now.date;
+    }
+  }
+
+  let phase: MarketStatus["phase"];
+
+  if (isWeekend) {
+    phase = "closed";
+  } else if (latestTradingDate === now.date) {
+    phase = now.time < "09:30" ? "preopen" : "trading";
+  } else if (now.time < "09:30") {
+    phase = "preopen";
+  } else {
+    phase = "closed";
+  }
+
+  const value: MarketStatus = {
+    today: now.date,
+    weekday: now.weekday,
+    time: now.time,
+    latestTradingDate,
+    phase,
+    isTradingDay: latestTradingDate === now.date,
+  };
+  marketStatusCache = { at: Date.now(), value };
+  return value;
 }
