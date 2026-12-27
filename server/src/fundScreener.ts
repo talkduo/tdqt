@@ -1,5 +1,6 @@
 import { akshareCall, akshareAvailable } from "./akshare";
-import { getFundDirectoryMap, fetchFundRecentNav } from "./funds";
+import { getFundDirectoryMap, fetchFundRecentNav, fetchFundNavSeriesForAnalysis } from "./funds";
+import { execSql, query } from "./db";
 import { getMarketStatus } from "./screener";
 import { StockInputError, StockUpstreamError } from "./stocks";
 
@@ -38,6 +39,14 @@ export type FundScreenMatch = FundRankingItem & {
   maxDrawdown: number;
   worstDay: number;
   note: string;
+  histMaxDrawdown?: number;
+  currentDrawdown?: number;
+  recoveryFromTrough?: number;
+  drawdownPeakDate?: string;
+  drawdownPeakNav?: number;
+  drawdownTroughDate?: string;
+  drawdownTroughNav?: number;
+  repaired?: boolean;
 };
 
 export type FundScreenHooks = {
@@ -592,6 +601,201 @@ function pickCandidatePool(
   return Array.from(pool.values()).slice(0, poolLimit);
 }
 
+
+type DrawdownMetrics = {
+  maxDrawdown: number;
+  peakDate: string;
+  peakNav: number;
+  troughDate: string;
+  troughNav: number;
+  currentDrawdown: number;
+  recoveryFromTrough: number;
+  repaired: boolean;
+  latestDate: string;
+  latestNav: number;
+};
+
+type CachedDrawdownRow = {
+  code: string;
+  window_years: number;
+  max_drawdown: number;
+  peak_date: string;
+  peak_nav: number;
+  trough_date: string;
+  trough_nav: number;
+  current_drawdown: number;
+  recovery_from_trough: number;
+  repaired: number;
+  latest_date: string;
+  latest_nav: number;
+  computed_at: number;
+};
+
+const drawdownMetricCache = new Map<string, DrawdownMetrics>();
+const drawdownCacheTtlMs = 8 * 60 * 60 * 1000;
+
+function shiftDateYears(date: string, years: number): string {
+  const parsed = new Date(`${date}T00:00:00Z`);
+
+  if (!Number.isFinite(parsed.getTime())) {
+    return date;
+  }
+
+  parsed.setUTCFullYear(parsed.getUTCFullYear() - years);
+  return parsed.toISOString().slice(0, 10);
+}
+
+function computeFundDrawdown(
+  points: Array<{ date: string; nav: number }>,
+  windowYears: number
+): DrawdownMetrics | null {
+  if (points.length < 2) {
+    return null;
+  }
+
+  const latestDate = points[points.length - 1].date;
+  const cutoff =
+    windowYears > 0 ? shiftDateYears(latestDate, windowYears) : "";
+  const window = cutoff
+    ? points.filter((point) => point.date >= cutoff)
+    : points;
+
+  if (window.length < 2) {
+    return null;
+  }
+
+  let peakNav = window[0].nav;
+  let peakDate = window[0].date;
+  let troughNav = window[0].nav;
+  let troughDate = window[0].date;
+  let maxDrawdown = 0;
+
+  for (const point of window) {
+    if (point.nav > peakNav) {
+      peakNav = point.nav;
+      peakDate = point.date;
+    }
+
+    const drawdown = ((peakNav - point.nav) / peakNav) * 100;
+
+    if (drawdown > maxDrawdown) {
+      maxDrawdown = drawdown;
+      troughNav = point.nav;
+      troughDate = point.date;
+    }
+  }
+
+  const latestNav = window[window.length - 1].nav;
+  const currentDrawdown = ((peakNav - latestNav) / peakNav) * 100;
+  const recoveryFromTrough = (latestNav / troughNav - 1) * 100;
+
+  return {
+    maxDrawdown,
+    peakDate,
+    peakNav,
+    troughDate,
+    troughNav,
+    currentDrawdown,
+    recoveryFromTrough,
+    repaired: latestNav >= peakNav - 1e-9,
+    latestDate,
+    latestNav,
+  };
+}
+
+function normalizeDrawdownMetrics(
+  metrics: DrawdownMetrics
+): DrawdownMetrics {
+  return {
+    ...metrics,
+    maxDrawdown: Number(metrics.maxDrawdown.toFixed(4)),
+    currentDrawdown: Number(metrics.currentDrawdown.toFixed(4)),
+    recoveryFromTrough: Number(metrics.recoveryFromTrough.toFixed(4)),
+  };
+}
+
+async function loadDrawdownCache(windowYears: number): Promise<void> {
+  try {
+    const { rows } = await query<CachedDrawdownRow>(
+      "SELECT * FROM fund_drawdown_cache WHERE window_years = $1",
+      [windowYears]
+    );
+    const now = Date.now();
+
+    for (const row of rows) {
+      if (now - Number(row.computed_at) > drawdownCacheTtlMs) {
+        continue;
+      }
+
+      const key = `${row.code}:${windowYears}`;
+
+      if (drawdownMetricCache.has(key)) {
+        continue;
+      }
+
+      drawdownMetricCache.set(key, {
+        maxDrawdown: Number(row.max_drawdown),
+        peakDate: String(row.peak_date),
+        peakNav: Number(row.peak_nav),
+        troughDate: String(row.trough_date),
+        troughNav: Number(row.trough_nav),
+        currentDrawdown: Number(row.current_drawdown),
+        recoveryFromTrough: Number(row.recovery_from_trough),
+        repaired: Boolean(row.repaired),
+        latestDate: String(row.latest_date),
+        latestNav: Number(row.latest_nav),
+      });
+    }
+  } catch {
+    // 缓存不可用时仍可正常分析
+  }
+}
+
+async function saveDrawdownCache(
+  entries: Array<{ code: string; windowYears: number; metrics: DrawdownMetrics }>
+): Promise<void> {
+  if (entries.length === 0) {
+    return;
+  }
+
+  try {
+    execSql("BEGIN");
+
+    for (const entry of entries) {
+      const metrics = entry.metrics;
+      await query(
+        `INSERT OR REPLACE INTO fund_drawdown_cache
+          (code, window_years, max_drawdown, peak_date, peak_nav, trough_date, trough_nav,
+           current_drawdown, recovery_from_trough, repaired, latest_date, latest_nav, computed_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+        [
+          entry.code,
+          entry.windowYears,
+          metrics.maxDrawdown,
+          metrics.peakDate,
+          metrics.peakNav,
+          metrics.troughDate,
+          metrics.troughNav,
+          metrics.currentDrawdown,
+          metrics.recoveryFromTrough,
+          metrics.repaired ? 1 : 0,
+          metrics.latestDate,
+          metrics.latestNav,
+          Date.now(),
+        ]
+      );
+    }
+
+    execSql("COMMIT");
+  } catch {
+    try {
+      execSql("ROLLBACK");
+    } catch {
+      // 忽略回滚异常
+    }
+  }
+}
+
 export async function screenFunds(
   args: Record<string, unknown>,
   hooks?: FundScreenHooks
@@ -626,6 +830,34 @@ export async function screenFunds(
   const candidatePool = Math.min(
     160,
     Math.max(20, Math.floor(minValue("candidatePool") ?? 120))
+  );
+  const drawdownYearsRaw = minValue("drawdownYears");
+  const drawdownYears =
+    drawdownYearsRaw === undefined
+      ? 3
+      : Math.min(20, Math.max(0, Math.floor(drawdownYearsRaw)));
+  const histMaxDrawdownMin =
+    minValue("histMaxDrawdownMin") ??
+    minValue("maxDrawdownMin") ??
+    minValue("drawdownMin");
+  const histMaxDrawdownMax = minValue("histMaxDrawdownMax");
+  const unrepairedOnly =
+    args.unrepairedOnly === true ||
+    args.unrepairedOnly === "true" ||
+    args.unrepairedOnly === 1 ||
+    args.drawdownUnrepaired === true;
+  const lowPositionMax = minValue("lowPositionMax");
+  const currentDrawdownMin = minValue("currentDrawdownMin");
+  const useDrawdownAnalysis =
+    histMaxDrawdownMin !== undefined ||
+    histMaxDrawdownMax !== undefined ||
+    unrepairedOnly ||
+    lowPositionMax !== undefined ||
+    currentDrawdownMin !== undefined ||
+    drawdownYearsRaw !== undefined;
+  const drawdownScanLimit = Math.min(
+    5000,
+    Math.max(1, Math.floor(minValue("drawdownScanLimit") ?? 5000))
   );
   const sortByRaw =
     typeof args.sortBy === "string" ? args.sortBy.trim() : "return1m";
@@ -725,7 +957,187 @@ export async function screenFunds(
     stableReturnMax: stableDays ? stableReturnMax : undefined,
     positiveRatioMin: stableDays ? positiveRatioMin : undefined,
     maxDrawdownMax: stableDays ? maxDrawdownMax : undefined,
+    drawdownYears: useDrawdownAnalysis ? drawdownYears : undefined,
+    histMaxDrawdownMin: useDrawdownAnalysis ? histMaxDrawdownMin : undefined,
+    histMaxDrawdownMax: useDrawdownAnalysis ? histMaxDrawdownMax : undefined,
+    unrepairedOnly: useDrawdownAnalysis ? unrepairedOnly : undefined,
+    lowPositionMax: useDrawdownAnalysis ? lowPositionMax : undefined,
+    currentDrawdownMin: useDrawdownAnalysis ? currentDrawdownMin : undefined,
   };
+
+  if (useDrawdownAnalysis) {
+    const drawdownCandidates = candidates.filter((item) => !item.money);
+    const pool = drawdownCandidates.slice(0, drawdownScanLimit);
+    await loadDrawdownCache(drawdownYears);
+    const matches: FundScreenMatch[] = [];
+    const pendingCache: Array<{
+      code: string;
+      windowYears: number;
+      metrics: DrawdownMetrics;
+    }> = [];
+    let checked = 0;
+    let failed = 0;
+    let cursor = 0;
+
+    const evaluate = (candidate: FundRankingItem, metrics: DrawdownMetrics) => {
+      const repaired = metrics.repaired;
+
+      if (
+        histMaxDrawdownMin !== undefined &&
+        metrics.maxDrawdown < histMaxDrawdownMin - 1e-9
+      ) {
+        return;
+      }
+
+      if (
+        histMaxDrawdownMax !== undefined &&
+        metrics.maxDrawdown > histMaxDrawdownMax + 1e-9
+      ) {
+        return;
+      }
+
+      if (unrepairedOnly && repaired) {
+        return;
+      }
+
+      if (
+        lowPositionMax !== undefined &&
+        metrics.recoveryFromTrough > lowPositionMax + 1e-9
+      ) {
+        return;
+      }
+
+      if (
+        currentDrawdownMin !== undefined &&
+        metrics.currentDrawdown < currentDrawdownMin - 1e-9
+      ) {
+        return;
+      }
+
+      const periodLabel = drawdownYears > 0 ? `近${drawdownYears}年` : "成立以来";
+      const recoveryPrefix = metrics.recoveryFromTrough >= 0 ? "+" : "";
+
+      matches.push({
+        ...candidate,
+        latestDate: metrics.latestDate,
+        periodReturn: -metrics.currentDrawdown,
+        positiveDays: 0,
+        tradingDays: 0,
+        maxDrawdown: metrics.maxDrawdown,
+        worstDay: 0,
+        histMaxDrawdown: metrics.maxDrawdown,
+        currentDrawdown: metrics.currentDrawdown,
+        recoveryFromTrough: metrics.recoveryFromTrough,
+        drawdownPeakDate: metrics.peakDate,
+        drawdownPeakNav: metrics.peakNav,
+        drawdownTroughDate: metrics.troughDate,
+        drawdownTroughNav: metrics.troughNav,
+        repaired,
+        note:
+          `${periodLabel}最大回撤${metrics.maxDrawdown.toFixed(2)}%` +
+          `（${metrics.peakDate}->${metrics.troughDate}），` +
+          `当前距峰值回撤${metrics.currentDrawdown.toFixed(2)}%，` +
+          `较回撤低点${recoveryPrefix}${metrics.recoveryFromTrough.toFixed(2)}%，` +
+          `回撤${repaired ? "已修复" : "尚未修复"}，` +
+          `最新净值${metrics.latestNav.toFixed(4)}（${metrics.latestDate}）`,
+      });
+    };
+
+    const worker = async () => {
+      while (true) {
+        if (hooks?.signal?.aborted) {
+          throw new StockInputError("检索任务已取消");
+        }
+
+        const index = cursor;
+        cursor += 1;
+
+        if (index >= pool.length) {
+          return;
+        }
+
+        const candidate = pool[index];
+        const cacheKey = `${candidate.code}:${drawdownYears}`;
+
+        try {
+          let metrics = drawdownMetricCache.get(cacheKey);
+
+          if (!metrics) {
+            let points = await fetchFundNavSeriesForAnalysis(candidate.code).catch(
+              () => null
+            );
+
+            if (!points || points.length < 2) {
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              points = await fetchFundNavSeriesForAnalysis(candidate.code).catch(
+                () => null
+              );
+            }
+
+            const computed = computeFundDrawdown(points ?? [], drawdownYears);
+
+            if (!computed) {
+              failed += 1;
+              continue;
+            }
+
+            metrics = normalizeDrawdownMetrics(computed);
+            drawdownMetricCache.set(cacheKey, metrics);
+            pendingCache.push({ code: candidate.code, windowYears: drawdownYears, metrics });
+          }
+
+          evaluate(candidate, metrics);
+        } catch (error) {
+          if (hooks?.signal?.aborted) {
+            throw error;
+          }
+
+          failed += 1;
+        } finally {
+          checked += 1;
+          hooks?.onProgress?.(checked, pool.length, matches.length);
+        }
+      }
+    };
+
+    const workerCount = Math.min(6, Math.max(1, pool.length));
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    await saveDrawdownCache(pendingCache);
+
+    if (sortByRaw === "histMaxDrawdown" || sortByRaw === "drawdown") {
+      matches.sort((left, right) =>
+        sortOrder === "asc"
+          ? (left.histMaxDrawdown ?? 0) - (right.histMaxDrawdown ?? 0)
+          : (right.histMaxDrawdown ?? 0) - (left.histMaxDrawdown ?? 0)
+      );
+    } else if (sortByRaw === "currentDrawdown") {
+      matches.sort((left, right) =>
+        sortOrder === "asc"
+          ? (left.currentDrawdown ?? 0) - (right.currentDrawdown ?? 0)
+          : (right.currentDrawdown ?? 0) - (left.currentDrawdown ?? 0)
+      );
+    } else if (sortByRaw === "nav") {
+      matches.sort((left, right) =>
+        sortOrder === "asc" ? left.nav - right.nav : right.nav - left.nav
+      );
+    } else {
+      matches.sort(
+        (left, right) =>
+          (right.histMaxDrawdown ?? 0) - (left.histMaxDrawdown ?? 0) ||
+          (right.currentDrawdown ?? 0) - (left.currentDrawdown ?? 0)
+      );
+    }
+
+    return {
+      dataDate: ranking.dataDate,
+      total: matches.length,
+      candidatesChecked: checked,
+      failedCount: failed,
+      truncated: pool.length < drawdownCandidates.length,
+      items: matches.slice(0, limit),
+      filters,
+    };
+  }
 
   if (stableDays <= 0) {
     const fieldMap: Record<string, keyof FundRankingItem> = {
@@ -933,7 +1345,7 @@ export async function screenFunds(
 
   return {
     dataDate: ranking.dataDate,
-    total,
+    total: matches.length,
     candidatesChecked: checked,
     failedCount: failed,
     truncated: pool.length < stableCandidates.length,

@@ -849,7 +849,7 @@ export function SearchPage({
 
           {task.items.length === 0 && task.status === "done" && (
             <div className="settings-empty search-empty-explain">
-              {task.answer?.trim() || "未找到匹配的股票"}
+              {task.answer?.trim() || "未找到匹配结果"}
             </div>
           )}
 
@@ -864,7 +864,13 @@ export function SearchPage({
                   hasNotes ? "" : " no-note"
                 }`}
               >
-                <span>股票</span>
+                <span>
+                  {task.items.every((entry) => isFundCode(entry.code))
+                    ? "基金"
+                    : task.items.some((entry) => isFundCode(entry.code))
+                      ? "标的"
+                      : "股票"}
+                </span>
                 <span className="search-col-num">最新价</span>
                 <span className="search-col-num">涨跌幅</span>
                 <span className="search-col-num">

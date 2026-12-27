@@ -387,6 +387,54 @@ export async function fetchFundRecentNav(
   return rows;
 }
 
+export async function fetchFundNavSeriesForAnalysis(
+  fundCode: string
+): Promise<FundNavPoint[]> {
+  const code = normalizeFundCode(fundCode);
+  const url = `https://fund.eastmoney.com/pingzhongdata/${code}.js`;
+  const response = await fetch(url, {
+    headers: {
+      Referer: "https://fund.eastmoney.com/",
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+    },
+    signal: timeoutSignal(9000),
+  });
+
+  if (!response.ok) {
+    throw new StockUpstreamError(`基金历史净值接口返回异常（HTTP ${response.status}）`);
+  }
+
+  const source = await response.text();
+  const netWorth = extractJsJsonArray(source, "Data_netWorthTrend");
+  const items: FundNavPoint[] = [];
+
+  for (const entry of netWorth) {
+    if (!entry || typeof entry !== "object") {
+      continue;
+    }
+
+    const record = entry as { x?: unknown; y?: unknown; equityReturn?: unknown };
+    const timestamp = Number(record.x);
+    const nav = Number(record.y);
+
+    if (!Number.isFinite(timestamp) || !Number.isFinite(nav) || nav <= 0) {
+      continue;
+    }
+
+    const changeRaw = Number(record.equityReturn);
+    items.push({
+      date: msToShanghaiDate(timestamp),
+      nav,
+      accumulatedNav: null,
+      changePercent: Number.isFinite(changeRaw) ? changeRaw : null,
+    });
+  }
+
+  items.sort((left, right) => left.date.localeCompare(right.date));
+  return items;
+}
+
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
 }

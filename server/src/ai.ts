@@ -841,7 +841,7 @@ export const aiTools: ToolDefinition[] = [
     function: {
       name: "screen_funds",
       description:
-        "筛选公募基金（场外基金净值与区间收益排行），支持按基金类型、单位净值、成立年限、近1周/1月/3月/6月/1年收益率范围过滤；需要完整清单时 limit 可传 5000。指定 stableDays 时逐只读取最近 N 个交易日净值，计算区间累计收益、上涨天数比例和最大回撤，用于筛选“过去 N 个交易日/周稳定盈利”的基金，例如过去2周约10个交易日传 stableDays=10。",
+        "筛选公募基金（场外基金净值与区间收益排行），支持按基金类型、单位净值、成立年限、近1周/1月/3月/6月/1年收益率范围过滤；需要完整清单时 limit 可传 5000。指定 stableDays 时逐只读取最近 N 个交易日净值，计算区间累计收益、上涨天数比例和最大回撤，用于筛选“过去 N 个交易日/周稳定盈利”的基金。查询历史最大回撤、回撤修复尚未完成、回撤后低位时，使用 drawdownYears、histMaxDrawdownMin、unrepairedOnly、lowPositionMax、currentDrawdownMin 参数逐只分析全部候选基金的历史净值，不要设置 stableDays。",
       parameters: {
         type: "object",
         properties: {
@@ -881,7 +881,7 @@ export const aiTools: ToolDefinition[] = [
           stableDays: {
             type: "integer",
             description:
-              "稳定性分析交易日数；过去1周≈5、过去2周≈10、过去1个月≈20。传入后逐只分析近期每日净值",
+              "仅用于近期稳定盈利分析：交易日数；过去1周≈5、过去2周≈10、过去1个月≈20。查询历史最大回撤/回撤修复时不要传此参数",
           },
           stableReturnMin: {
             type: "number",
@@ -898,7 +898,37 @@ export const aiTools: ToolDefinition[] = [
           },
           maxDrawdownMax: {
             type: "number",
-            description: "区间最大回撤上限（%），默认 2",
+            description:
+              "仅用于近期稳定分析（stableDays>0）的区间最大回撤上限（%），默认 2；不能用于历史最大回撤筛选",
+          },
+          drawdownYears: {
+            type: "integer",
+            description:
+              "历史回撤统计年数，默认 3；传 0 表示成立以来全部历史。用于历史最大回撤/回撤修复分析",
+          },
+          histMaxDrawdownMin: {
+            type: "number",
+            description:
+              "近 drawdownYears 年历史最大回撤下限（%），如“最大回撤超过40%”传 40。与近期稳定分析的 maxDrawdownMax 不同",
+          },
+          histMaxDrawdownMax: {
+            type: "number",
+            description: "近 drawdownYears 年历史最大回撤上限（%）",
+          },
+          unrepairedOnly: {
+            type: "boolean",
+            description:
+              "是否只保留回撤修复尚未完成的基金（最新净值仍低于该次最大回撤前的高点）",
+          },
+          lowPositionMax: {
+            type: "number",
+            description:
+              "低位区间判定：最新净值较回撤低点的反弹幅度上限（%）。如“处于回撤后的低位区间”可传 20",
+          },
+          currentDrawdownMin: {
+            type: "number",
+            description:
+              "最新净值距最大回撤前高点的当前回撤下限（%），用于要求仍明显低于前高",
           },
           sortBy: {
             type: "string",
@@ -911,9 +941,12 @@ export const aiTools: ToolDefinition[] = [
               "1y",
               "stableReturn",
               "maxDrawdown",
+              "histMaxDrawdown",
+              "currentDrawdown",
               "nav",
             ],
-            description: "排序字段；稳定性分析时默认按稳定性与区间收益排序",
+            description:
+              "排序字段；历史回撤分析默认按历史最大回撤降序，稳定性分析默认按稳定性与区间收益排序",
           },
           sortOrder: { type: "string", enum: ["asc", "desc"], description: "排序方向，默认 desc" },
           limit: {
@@ -1350,12 +1383,38 @@ async function executeTool(
           positiveDays: item.positiveDays,
           tradingDays: item.tradingDays,
           maxDrawdown: Number(item.maxDrawdown.toFixed(2)),
+          histMaxDrawdown:
+            item.histMaxDrawdown !== undefined
+              ? Number(item.histMaxDrawdown.toFixed(2))
+              : null,
+          currentDrawdown:
+            item.currentDrawdown !== undefined
+              ? Number(item.currentDrawdown.toFixed(2))
+              : null,
+          recoveryFromTrough:
+            item.recoveryFromTrough !== undefined
+              ? Number(item.recoveryFromTrough.toFixed(2))
+              : null,
+          drawdownPeakDate: item.drawdownPeakDate ?? null,
+          drawdownTroughDate: item.drawdownTroughDate ?? null,
+          repaired: item.repaired ?? null,
+          periodReturn:
+            item.currentDrawdown !== undefined
+              ? Number((-item.currentDrawdown).toFixed(2))
+              : null,
           note: item.note,
         })),
       },
       summary:
         `基金筛选命中 ${result.total} 只，返回 ${result.items.length} 只` +
-        (result.filters.stableDays ? `，逐只分析 ${result.candidatesChecked} 只净值` : ""),
+        (result.filters.stableDays
+          ? `，逐只分析 ${result.candidatesChecked} 只净值`
+          : result.filters.histMaxDrawdownMin !== undefined ||
+              result.filters.unrepairedOnly ||
+              result.filters.lowPositionMax !== undefined ||
+              result.filters.currentDrawdownMin !== undefined
+            ? `，逐只分析 ${result.candidatesChecked} 只历史净值`
+            : ""),
     };
   }
 
@@ -1630,7 +1689,7 @@ function collectToolItems(
           change60d:
             stableReturn !== null && stableReturn !== undefined
               ? stableReturn
-              : (numArg(raw.return1m) ?? null),
+              : (numArg(raw.periodReturn) ?? numArg(raw.return1m) ?? null),
           note: strArg(raw.note),
         })
       );
@@ -1761,7 +1820,8 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 10. 货币基金没有单位净值走势，展示 7 日年化收益率与万份收益；场内 ETF/LOF 以 SH/SZ 代码展示并沿用股票实时行情。
 11. 用户要求“成立/存在 N 年以上”时，必须给 screen_funds 传 minAgeYears=N（基于成立日期或近 N 年收益数据可得性判断，回答中需说明该口径，不要声称无法筛选）。
 12. 用户要求完整清单或宽泛条件（如单位净值低于1元、0.1-0.9元、某一类型全部基金）时，必须将 screen_funds 的 limit 设为 5000 以返回全部匹配项，不得只取前100只示例；回答中说明匹配总数、单位净值范围和筛选口径，完整列表已在检索页展示。
-13. 单位净值严格边界：低于/小于 X 元使用 navBelow=X，高于/大于 X 元使用 navAbove=X，X 到 Y 元区间使用 navMin/navMax。“低于1元”必须传 navBelow=1，不能传 navMax=1，避免净值恰好等于1元的货币基金混入。`;
+13. 单位净值严格边界：低于/小于 X 元使用 navBelow=X，高于/大于 X 元使用 navAbove=X，X 到 Y 元区间使用 navMin/navMax。“低于1元”必须传 navBelow=1，不能传 navMax=1，避免净值恰好等于1元的货币基金混入。
+14. 历史最大回撤/回撤修复/低位查询：必须使用 screen_funds 的历史回撤参数，禁止设置 stableDays（那会变成近期稳定盈利分析，稳定分析里的 maxDrawdown 只是近N日回撤，不能当作历史最大回撤）。参数映射：“最大回撤超过/大于 X%”传 histMaxDrawdownMin=X，并传 drawdownYears（默认近3年，用户说成立以来传 0）；“回撤修复尚未完成”传 unrepairedOnly=true；“处于回撤后的低位区间”传 lowPositionMax=20（当前净值较回撤低点反弹不超过20%，可按语境调整），可配合 currentDrawdownMin；“成立满3年”传 minAgeYears=3；“最新单位净值低于1元”传 navBelow=1。回答必须列出历史最大回撤、回撤区间日期、当前距峰值回撤、较低点反弹幅度、是否修复和最新净值日期，说明口径是近 drawdownYears 年历史净值口径；不得用近10日回撤数值冒充历史最大回撤。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
   if (/(?:基金|净值)/.test(userQuery)) {
@@ -1930,8 +1990,16 @@ export async function runAiSearch(
               signal: progress?.signal,
               onProgress: (checked, totalCount, matched) => {
                 if (checked === totalCount || checked % 10 === 0) {
+                  const labels =
+                    args.histMaxDrawdownMin !== undefined ||
+                    args.unrepairedOnly ||
+                    args.lowPositionMax !== undefined ||
+                    args.currentDrawdownMin !== undefined ||
+                    args.drawdownYears !== undefined
+                      ? "正在分析基金历史净值回撤"
+                      : "正在分析基金近期净值";
                   progress?.onStage?.(
-                    `正在分析基金近期净值 ${checked}/${totalCount}，已匹配 ${matched} 只`
+                    `${labels} ${checked}/${totalCount}，已匹配 ${matched} 只`
                   );
                 }
               },
