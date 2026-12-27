@@ -64,7 +64,7 @@ const rangeOptions: Array<{ value: RangeKey; label: string }> = [
 ];
 
 const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"];
-const fundOnlyRangeKeys: RangeKey[] = ["3Y", "5Y", "ALL"];
+const fundOnlyRangeKeys: RangeKey[] = ["3Y", "5Y"];
 
 const rangeMonths: Record<Exclude<RangeKey, IntradayRange>, number> = {
   "1M": 1,
@@ -205,9 +205,10 @@ export function SearchKlinePanel({
   const index = items.findIndex((entry) => entry.code === item.code);
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "日K";
-  const quick = isIntradayRange(effectiveRangeKey)
-    ? null
-    : quickRange(effectiveRangeKey);
+  const quick =
+    isIntradayRange(effectiveRangeKey) || effectiveRangeKey === "ALL"
+      ? null
+      : quickRange(effectiveRangeKey);
   const direction =
     item.percent === null || !Number.isFinite(item.percent) || item.percent === 0
       ? "flat"

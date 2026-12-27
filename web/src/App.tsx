@@ -45,7 +45,7 @@ const periodOptions: Array<{ value: Period; label: string }> = [
 
 const klinePeriods: KlinePeriod[] = ["day", "week", "month"];
 const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"];
-const fundOnlyRangeKeys: RangeKey[] = ["3Y", "5Y", "ALL"];
+const fundOnlyRangeKeys: RangeKey[] = ["3Y", "5Y"];
 
 function isFundCode(code: string): boolean {
   return code.startsWith("OF");
@@ -1085,8 +1085,10 @@ export default function App() {
       : isIntradayRange(rangeKey)
         ? quickRange("3M")
         : quickRange(rangeKey);
-  const rangeStart = isIntradayRange(rangeKey) ? null : currentRange.from;
-  const rangeEnd = isIntradayRange(rangeKey) ? null : currentRange.to;
+  const rangeStart =
+    isIntradayRange(rangeKey) || rangeKey === "ALL" ? null : currentRange.from;
+  const rangeEnd =
+    isIntradayRange(rangeKey) || rangeKey === "ALL" ? null : currentRange.to;
   const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
   useEffect(() => {
     if (isFundSelected && !fundRangeKeys.includes(rangeKey)) {
