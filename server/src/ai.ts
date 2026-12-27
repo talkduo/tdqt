@@ -25,6 +25,20 @@ import {
   type KlineAdjust,
   type KlinePeriod,
 } from "./stocks";
+import { executeWorkflowPlan } from "./workflow/engine";
+import {
+  getCodeTemplate,
+  listCodeTemplates,
+  saveCodeTemplate,
+} from "./workflow/codeTemplates";
+import { planWorkflowWithAi } from "./workflow/planner";
+import { matchWorkflowTemplate } from "./workflow/templates";
+import type {
+  WorkflowPlan,
+  WorkflowRow,
+  WorkflowStep,
+  WorkflowStepSummary,
+} from "./workflow/types";
 
 export type AiSettings = {
   baseUrl: string;
@@ -1836,7 +1850,7 @@ function isTodayIntradayQuery(userQuery: string): boolean {
   return mentionsToday && mentionsIntradayMetric;
 }
 
-export async function runAiSearch(
+async function runAiSearchLegacy(
   userQuery: string,
   progress?: AiSearchProgress
 ): Promise<AiSearchResult> {
@@ -2047,6 +2061,482 @@ export async function runAiSearch(
     items: Array.from(stockStore.values()).slice(0, 5000),
     steps,
   };
+}
+
+
+const workflowToolOps = [
+  "screen_stocks",
+  "match_price_levels",
+  "screen_funds",
+  "get_fund_quote",
+  "get_stock_quote",
+  "get_stock_klines",
+  "get_watchlist",
+];
+
+function workflowToolRows(result: Record<string, unknown>): WorkflowRow[] {
+  const pickArray = (key: string) =>
+    Array.isArray(result[key])
+      ? (result[key] as Array<Record<string, unknown>>)
+      : null;
+  const items = pickArray("items");
+  if (items) return items;
+  const matches = pickArray("matches");
+  if (matches) return matches;
+  const rows = pickArray("rows");
+  if (rows) return rows;
+  return [];
+}
+
+async function hydrateWorkflowCodeTemplates(
+  plan: WorkflowPlan
+): Promise<{ plan: WorkflowPlan; usedTemplates: string[] }> {
+  const usedTemplates: string[] = [];
+  const steps: WorkflowStep[] = [];
+
+  for (const step of plan.steps) {
+    if (step.op !== "code_template") {
+      steps.push(step);
+      continue;
+    }
+    const name = String(step.args?.name ?? step.templateName ?? "").trim();
+    const saved = await getCodeTemplate(name);
+    if (!saved) {
+      throw new StockInputError(`工作流引用的代码模板不存在：${name || "(空)"}`);
+    }
+    const args = { ...saved.params, ...(step.args ?? {}) };
+    delete args.name;
+    usedTemplates.push(saved.name);
+    steps.push({
+      ...step,
+      op: "code",
+      code: saved.code,
+      args,
+      description: step.description || `复用代码模板 ${saved.name}：${saved.description}`,
+      templateName: saved.name,
+      templateDescription: saved.description,
+    });
+  }
+  return { plan: { ...plan, steps }, usedTemplates };
+}
+
+function workflowRowsToAiItems(rows: WorkflowRow[]): AiSearchItem[] {
+  if (rows.length === 0) return [];
+
+  const looksFund = rows.some(
+    (row) =>
+      row.assetCode !== undefined ||
+      row.market === "OF" ||
+      typeof row.nav === "number" ||
+      typeof row.return1m === "number" ||
+      typeof row.histMaxDrawdown === "number" ||
+      row.money !== undefined
+  );
+
+  const normalizedRows = looksFund
+    ? rows.map((row) => {
+        const code = String(row.code ?? "");
+        if (/^(OF|SH|SZ)\d{6}$/i.test(code)) {
+          const prefix = code.slice(0, 2).toUpperCase();
+          return {
+            ...row,
+            assetCode: row.assetCode ?? code.toUpperCase(),
+            market:
+              row.market ??
+              (prefix === "OF" ? "OF" : prefix === "SH" ? "SH" : "SZ"),
+            code: code.slice(2),
+          };
+        }
+        return row;
+      })
+    : rows;
+
+  const store = new Map<string, AiSearchItem>();
+  if (looksFund) {
+    collectToolItems("screen_funds", { items: normalizedRows }, store);
+  } else if (normalizedRows.some((row) => Array.isArray(row.matchedLevels))) {
+    collectToolItems("match_price_levels", { matches: normalizedRows }, store);
+  } else {
+    collectToolItems("screen_stocks", { items: normalizedRows }, store);
+  }
+
+  for (const row of rows) {
+    const rawCode = String(row.assetCode ?? row.code ?? "").trim();
+    if (!rawCode) continue;
+    let code = rawCode;
+    if (/^\d{6}$/.test(code)) code = looksFund ? `OF${code}` : code;
+    if (store.has(code)) continue;
+    const market = code.startsWith("OF")
+      ? "OF"
+      : code.startsWith("SH")
+        ? "SH"
+        : code.startsWith("SZ")
+          ? "SZ"
+          : String(row.market ?? "");
+    store.set(
+      code,
+      toAiItem({
+        code,
+        name: String(row.name ?? code),
+        market,
+        price: numArg(row.price ?? row.nav) ?? null,
+        percent: numArg(row.percent ?? row.dayPercent) ?? null,
+        change60d:
+          numArg(row.change60d ?? row.periodReturn ?? row.return1m) ?? null,
+        note: strArg(row.note),
+      })
+    );
+  }
+
+  return Array.from(store.values()).slice(0, 5000);
+}
+
+function summarizeWorkflowRows(
+  result: { rows: WorkflowRow[]; steps: WorkflowStepSummary[] },
+  plan: WorkflowPlan
+) {
+  const numericFields = [
+    "price",
+    "nav",
+    "percent",
+    "change60d",
+    "return1m",
+    "return1y",
+    "maxDrawdown",
+    "histMaxDrawdown",
+    "currentDrawdown",
+    "recoveryFromTrough",
+  ];
+  const numericStats: Record<string, { min: number; max: number; avg: number }> = {};
+
+  for (const field of numericFields) {
+    const values = result.rows
+      .map((row) => numArg(row[field]))
+      .filter((value): value is number => value !== undefined && Number.isFinite(value));
+    if (values.length === 0) continue;
+    let min = values[0];
+    let max = values[0];
+    let sum = 0;
+    for (const value of values) {
+      if (value < min) min = value;
+      if (value > max) max = value;
+      sum += value;
+    }
+    numericStats[field] = {
+      min: Number(min.toFixed(4)),
+      max: Number(max.toFixed(4)),
+      avg: Number((sum / values.length).toFixed(4)),
+    };
+  }
+
+  const compactFields = [
+    "code", "assetCode", "market", "name", "type", "category",
+    "price", "nav", "percent", "dayPercent", "change60d", "return1m",
+    "return1y", "note", "date", "latestDate", "histMaxDrawdown",
+    "currentDrawdown", "recoveryFromTrough", "repaired", "matchedLevels",
+  ];
+  const sampleRows = result.rows.slice(0, 12).map((row) => {
+    const item: WorkflowRow = {};
+    for (const field of compactFields) {
+      if (row[field] !== undefined) item[field] = row[field];
+    }
+    return item;
+  });
+
+  return {
+    total: result.rows.length,
+    template: plan.template ?? "ai_planned",
+    planSteps: plan.steps.map((step) => ({
+      id: step.id,
+      op: step.op,
+      args: step.args ?? {},
+      description: step.description ?? "",
+    })),
+    stepSummaries: result.steps.map((step) => ({
+      id: step.id,
+      op: step.op,
+      summary: step.summary,
+      rowCount: step.rowCount,
+    })),
+    numericStats,
+    sampleRows,
+    truncated: result.rows.length >= 5000,
+  };
+}
+
+function buildWorkflowFallbackAnswer(
+  summary: ReturnType<typeof summarizeWorkflowRows>
+): string {
+  if (summary.total === 0) {
+    return "未找到满足条件的标的。请确认条件口径，或适当放宽筛选范围后重试。";
+  }
+  const stats = Object.entries(summary.numericStats)
+    .slice(0, 4)
+    .map(([field, value]) => `${field} ${value.min}~${value.max}`)
+    .join("；");
+  const stepText = summary.stepSummaries
+    .map((step) => `${step.op}：${step.summary}`)
+    .join("；");
+  return (
+    `共匹配 ${summary.total} 条结果。` +
+    (stats ? `主要数值范围：${stats}。` : "") +
+    (stepText ? `执行过程：${stepText}。` : "") +
+    "完整列表已在检索结果中展示。"
+  );
+}
+
+const workflowAnswerSystemPrompt = `你是 TDQT 的检索结果总结助手。工作流已由代码完整执行，你只能依据提供的执行摘要和代表样本生成中文结论，禁止编造未提供的数据。
+要求：
+1. 说明匹配总数、关键数值范围、数据日期/口径（如历史回撤按近N年、净值低于1元、成立年限推断口径等）。
+2. 结合前几条代表样本给出简洁观察，不要声称摘要里没有的细节，不要给出投资建议。
+3. 如果匹配数量较多，说明完整结果已在检索结果列表中保留，不要只按样本数量回答。
+4. 如果结果为空，直接说明未找到，并指出当前执行的条件；不要编造结果。
+5. 回答控制在 300 字以内，中文简洁表达。`;
+
+async function runAiSearchWorkflow(
+  settings: AiSettings,
+  userQuery: string,
+  marketContext: string,
+  progress?: AiSearchProgress
+): Promise<AiSearchResult | null> {
+  const templateMatch = matchWorkflowTemplate(userQuery);
+  let plan: WorkflowPlan | null = templateMatch?.plan ?? null;
+  const templateLabel = templateMatch
+    ? `模板 ${templateMatch.id}：${templateMatch.name}`
+    : "";
+
+  if (plan) {
+    progress?.onStage?.(`已匹配工作流模板：${templateMatch?.name ?? ""}`);
+  } else {
+    progress?.onStage?.("AI 正在理解需求并设计工作流...");
+    const savedTemplates = await listCodeTemplates(8).catch(() => []);
+    plan = await planWorkflowWithAi(
+      userQuery,
+      marketContext,
+      savedTemplates,
+      workflowToolOps,
+      async (messages) => {
+        const message = await chatCompletion(
+          settings,
+          messages as ChatMessage[],
+          undefined,
+          45000
+        );
+        return message.content ?? "";
+      }
+    ).catch(() => null);
+  }
+
+  if (!plan) return null;
+  if (progress?.signal?.aborted) throw new StockInputError("检索任务已取消");
+
+  let hydrated: { plan: WorkflowPlan; usedTemplates: string[] };
+  try {
+    hydrated = await hydrateWorkflowCodeTemplates(plan);
+  } catch (error) {
+    if (templateMatch) throw error;
+    return null;
+  }
+  const executablePlan = hydrated.plan;
+
+  const result = await executeWorkflowPlan(executablePlan, {
+    signal: progress?.signal,
+    onStage: (stage) => progress?.onStage?.(stage),
+    onStep: (summaries) => {
+      const merged = [
+        ...(templateMatch
+          ? [{ tool: "workflow_template", summary: `命中模板 ${templateMatch.id}：${templateMatch.name}` }]
+          : []),
+        ...summaries.map((step) => ({ tool: step.op, summary: step.summary })),
+      ];
+      progress?.onSteps?.(merged);
+    },
+    runOperation: async (op, args, _inputRows, _step) => {
+      const matchHooks: MatchExecutionHooks | undefined =
+        op === "match_price_levels"
+          ? {
+              signal: progress?.signal,
+              onStart: (candidateCount) => {
+                progress?.onStage?.(`正在逐只检查 ${candidateCount} 只候选股票的历史 K 线...`);
+              },
+              onProgress: (checked, total, matched) => {
+                if (checked === total || checked % 5 === 0) {
+                  progress?.onStage?.(
+                    `正在检查候选股票 ${checked}/${total}，已匹配 ${matched} 只`
+                  );
+                }
+              },
+            }
+          : undefined;
+      const fundHooks: FundScreenHooks | undefined =
+        op === "screen_funds"
+          ? {
+              signal: progress?.signal,
+              onProgress: (checked, totalCount, matched) => {
+                if (checked === totalCount || checked % 10 === 0) {
+                  const labels =
+                    args.histMaxDrawdownMin !== undefined ||
+                    args.unrepairedOnly ||
+                    args.lowPositionMax !== undefined ||
+                    args.currentDrawdownMin !== undefined ||
+                    args.drawdownYears !== undefined
+                      ? "正在分析基金历史净值回撤"
+                      : "正在分析基金近期净值";
+                  progress?.onStage?.(
+                    `${labels} ${checked}/${totalCount}，已匹配 ${matched} 只`
+                  );
+                }
+              },
+            }
+          : undefined;
+
+      const execution = await executeTool(op, args, undefined, {
+        match: matchHooks,
+        fund: fundHooks,
+      });
+      const raw = execution.result;
+      let rows: WorkflowRow[] = [];
+
+      if (op === "get_stock_quote" && raw && typeof raw === "object") {
+        const items = (raw as Record<string, unknown>).items;
+        if (Array.isArray(items)) {
+          rows = items.map((item) => {
+            const record = item as Record<string, unknown>;
+            const quote =
+              record.quote && typeof record.quote === "object"
+                ? (record.quote as Record<string, unknown>)
+                : {};
+            return {
+              ...quote,
+              code: String(record.code ?? quote.code ?? ""),
+              ...(record.error ? { error: record.error } : {}),
+            };
+          });
+        }
+      } else if (raw && typeof raw === "object") {
+        rows = workflowToolRows(raw as Record<string, unknown>);
+      }
+
+      if (op === "screen_funds" && raw && typeof raw === "object") {
+        const record = raw as Record<string, unknown>;
+        const filters = record.filters as Record<string, unknown> | undefined;
+        const noteParts = [
+          `匹配 ${String(record.total ?? rows.length)} 只`,
+          filters?.source ? `来源 ${String(filters.source)}` : "",
+          record.truncated ? "候选池截断" : "",
+          record.failedCount ? `失败 ${String(record.failedCount)}` : "",
+        ].filter(Boolean);
+        return { rows, summary: `${execution.summary}（${noteParts.join("，")}）` };
+      }
+      return { rows, summary: execution.summary };
+    },
+  });
+
+  for (const step of executablePlan.steps) {
+    if (step.op === "code" && step.templateName && step.templateDescription && step.code) {
+      await saveCodeTemplate({
+        name: step.templateName,
+        description: step.templateDescription,
+        code: step.code,
+        params: step.args ?? {},
+      }).catch(() => undefined);
+    }
+  }
+
+  const items = workflowRowsToAiItems(result.rows);
+  progress?.onItems?.(items, "replace");
+
+  const summary = summarizeWorkflowRows(result, executablePlan);
+  let answer = "";
+  try {
+    progress?.onStage?.("AI 正在总结工作流结果...");
+    const finalMessage = await chatCompletion(
+      settings,
+      [
+        { role: "system", content: workflowAnswerSystemPrompt },
+        {
+          role: "user",
+          content:
+            `用户需求：${userQuery}\n` +
+            `市场上下文：${marketContext}\n` +
+            (templateLabel ? `模板：${templateLabel}\n` : "") +
+            (hydrated.usedTemplates.length > 0
+              ? `复用代码模板：${hydrated.usedTemplates.join("、")}\n`
+              : "") +
+            `工作流执行摘要：\n${JSON.stringify(summary)}`,
+        },
+      ],
+      undefined,
+      60000
+    );
+    answer = (finalMessage.content ?? "").trim();
+  } catch {
+    answer = "";
+  }
+  if (!answer) answer = buildWorkflowFallbackAnswer(summary);
+
+  const finalSteps: AiSearchStep[] = [
+    ...(templateMatch
+      ? [{ tool: "workflow_template", summary: `命中模板 ${templateMatch.id}：${templateMatch.name}` }]
+      : []),
+    ...result.steps.map((step) => ({
+      tool: step.op,
+      summary: step.summary,
+    })),
+  ];
+
+  return { answer, items, steps: finalSteps };
+}
+
+export async function runAiSearch(
+  userQuery: string,
+  progress?: AiSearchProgress
+): Promise<AiSearchResult> {
+  const settings = await getAiSettings();
+  if (!isAiConfigured(settings)) {
+    throw new StockInputError("请先在「设置」页配置 AI 接口（兼容 OpenAI）");
+  }
+  const market = await getMarketStatus();
+
+  if (isTodayIntradayQuery(userQuery) && market.phase !== "trading") {
+    const closedText =
+      market.phase === "preopen"
+        ? `今日（${market.today}，${market.weekday}）尚未开盘，暂无当日行情数据`
+        : `今日（${market.today}，${market.weekday}）A 股休市，没有当日行情数据`;
+    const answer =
+      `${closedText}，无法按“今日涨幅/换手率”等当日指标筛选股票。` +
+      `最新交易日为 ${market.latestTradingDate}；如需按最近交易日筛选，请将“今日”改为“${market.latestTradingDate}”或“最近交易日”。`;
+    const step: AiSearchStep = {
+      tool: "market_status",
+      summary:
+        market.phase === "preopen"
+          ? `今日尚未开盘，最新交易日 ${market.latestTradingDate}`
+          : `今日休市，最新交易日 ${market.latestTradingDate}`,
+    };
+    progress?.onSteps?.([step]);
+    return { answer, items: [], steps: [step] };
+  }
+
+  const marketContext =
+    `当前日期：${market.today}（${market.weekday}），市场状态：` +
+    `${market.phase === "trading" ? "交易中/当日行情可用" : market.phase === "preopen" ? "尚未开盘" : "休市"}，` +
+    `行情快照对应的最新交易日：${market.latestTradingDate}。` +
+    "涨跌幅、换手率、成交量、市值等快照数据均属于该最新交易日，回答时必须注明数据交易日，不要将历史交易日数据冒充“今日”数据。";
+
+  try {
+    const workflowResult = await runAiSearchWorkflow(
+      settings,
+      userQuery,
+      marketContext,
+      progress
+    );
+    if (workflowResult) return workflowResult;
+  } catch (error) {
+    if (progress?.signal?.aborted) throw error;
+    progress?.onStage?.("工作流准备失败，切换兼容检索模式...");
+  }
+
+  return runAiSearchLegacy(userQuery, progress);
 }
 
 function computeMaValues(

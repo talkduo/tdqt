@@ -1,0 +1,498 @@
+import type { WorkflowPlan, WorkflowTemplateMatch } from "./types";
+
+function num(text: string | undefined): number | undefined {
+  if (!text) return undefined;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function parsePercentRange(
+  query: string,
+  keywords: string[]
+): { min?: number; max?: number } {
+  const keywordPattern = keywords.join("|");
+  const rangeRegex = new RegExp(
+    `(?:${keywordPattern})[^，。；;]{0,12}?(?:在|介于)?\\s*(-?\\d+(?:\\.\\d+)?)\\s*%?\\s*(?:到|至|~|-|—)\\s*(-?\\d+(?:\\.\\d+)?)\\s*%`,
+    "i"
+  );
+  const rangeMatch = query.match(rangeRegex);
+
+  if (rangeMatch) {
+    return { min: num(rangeMatch[1]), max: num(rangeMatch[2]) };
+  }
+
+  const result: { min?: number; max?: number } = {};
+  const minRegex = new RegExp(
+    `(?:${keywordPattern})[^，。；;]{0,10}?(?:大于|超过|高于|>=|>)\\s*(-?\\d+(?:\\.\\d+)?)\\s*%`,
+    "i"
+  );
+  const maxRegex = new RegExp(
+    `(?:${keywordPattern})[^，。；;]{0,10}?(?:小于|低于|不超过|<=|<)\\s*(-?\\d+(?:\\.\\d+)?)\\s*%`,
+    "i"
+  );
+  const minMatch = query.match(minRegex);
+  const maxMatch = query.match(maxRegex);
+  if (minMatch) result.min = num(minMatch[1]);
+  if (maxMatch) result.max = num(maxMatch[1]);
+  return result;
+}
+
+function parseNavBounds(query: string, strict: boolean): Record<string, unknown> {
+  const args: Record<string, unknown> = {};
+  const rangeMatch = query.match(
+    /(?:单位净值|净值|单位价格|价格)[^，。；;]{0,10}?(?:在|介于)?\s*(\d+(?:\.\d+)?)\s*元?\s*(?:到|至|~|-|—)\s*(\d+(?:\.\d+)?)\s*元/
+  );
+  if (rangeMatch) {
+    args.navMin = num(rangeMatch[1]);
+    args.navMax = num(rangeMatch[2]);
+    return args;
+  }
+
+  const belowRegexes = [
+    /(?:单位净值|净值|单位价格|价格)[^，。；;]{0,12}?(?:低于|小于|不足|少于)\s*(\d+(?:\.\d+)?)\s*元?/,
+    /(?:低于|小于|不足|少于)\s*(\d+(?:\.\d+)?)\s*元/,
+  ];
+  const aboveRegexes = [
+    /(?:单位净值|净值|单位价格|价格)[^，。；;]{0,12}?(?:高于|大于|超过)\s*(\d+(?:\.\d+)?)\s*元?/,
+    /(?:高于|大于|超过)\s*(\d+(?:\.\d+)?)\s*元/,
+  ];
+
+  for (const regex of belowRegexes) {
+    const match = query.match(regex);
+    if (match) {
+      if (strict) args.navBelow = num(match[1]);
+      else args.navMax = num(match[1]);
+      break;
+    }
+  }
+
+  for (const regex of aboveRegexes) {
+    const match = query.match(regex);
+    if (match) {
+      if (strict) args.navAbove = num(match[1]);
+      else args.navMin = num(match[1]);
+      break;
+    }
+  }
+
+  return args;
+}
+
+function parseFundType(query: string): string | undefined {
+  if (/货币基金|货币型/.test(query)) return "货币型";
+  if (/股票型/.test(query)) return "股票型";
+  if (/混合型/.test(query)) return "混合型";
+  if (/债券型|债券基金/.test(query)) return "债券型";
+  if (/指数型|指数基金/.test(query)) return "指数型";
+  if (/QDII/i.test(query)) return "QDII";
+  if (/FOF/i.test(query)) return "FOF";
+  return undefined;
+}
+
+function parseMinAgeYears(query: string): number | undefined {
+  const match = query.match(
+    /(?:成立满|成立|存在|运作满|满)\s*(\d+)\s*(?:年|年以上)/
+  );
+  return match ? num(match[1]) : undefined;
+}
+
+function matchFundDrawdownPlan(query: string): WorkflowTemplateMatch | null {
+  if (
+    !/(?:最大回撤|回撤修复|回撤后|低位区间|回撤尚未|修复未)/.test(query) ||
+    !/(?:基金|净值)/.test(query)
+  ) {
+    return null;
+  }
+
+  const args: Record<string, unknown> = {
+    limit: 5000,
+    sortBy: "histMaxDrawdown",
+    sortOrder: "desc",
+  };
+  const template = parseFundType(query);
+  if (template) args.fundType = template;
+  const minAge = parseMinAgeYears(query);
+  if (minAge !== undefined) args.minAgeYears = minAge;
+  const nav = parseNavBounds(query, true);
+  Object.assign(args, nav);
+
+  const ddMatch = query.match(
+    /(?:最大回撤|回撤)[^，。；;]{0,12}?(?:超过|大于|高于|>=|>)\s*(\d+(?:\.\d+)?)\s*%/
+  );
+  if (ddMatch) {
+    args.histMaxDrawdownMin = num(ddMatch[1]);
+  }
+
+  if (/修复尚未完成|修复未完成|尚未修复|未修复|没有修复|仍未修复|未爬升/.test(query)) {
+    args.unrepairedOnly = true;
+  }
+
+  if (/低位区间|低位|回撤后/.test(query)) {
+    args.lowPositionMax = 20;
+  }
+  const lowMatch = query.match(/反弹(?:幅度)?(?:不超过|小于|低于|<=|<)\s*(\d+(?:\.\d+)?)\s*%/);
+  if (lowMatch) {
+    args.lowPositionMax = num(lowMatch[1]);
+  }
+  const currentDdMatch = query.match(
+    /(?:距|距离)(?:前高|峰值|高点)[^，。；;]{0,12}?(?:回撤|下跌)[^，。；;]{0,8}?(?:超过|大于|高于)\s*(\d+(?:\.\d+)?)\s*%/
+  );
+  if (currentDdMatch) {
+    args.currentDrawdownMin = num(currentDdMatch[1]);
+  }
+
+  if (/成立以来|历史以来|上市以来/.test(query)) {
+    args.drawdownYears = 0;
+  } else {
+    const yearsMatch = query.match(/近\s*(\d+)\s*年/);
+    args.drawdownYears = yearsMatch ? num(yearsMatch[1]) : 3;
+  }
+
+  return {
+    id: "fund_drawdown",
+    name: "基金历史回撤与修复筛选",
+    plan: {
+      version: 1,
+      template: "fund_drawdown",
+      variables: {},
+      steps: [
+        {
+          id: "funds",
+          op: "screen_funds",
+          description: "基金历史最大回撤与修复分析",
+          args,
+        },
+      ],
+      output: { from: "funds", limit: 5000 },
+    },
+  };
+}
+
+function matchFundStablePlan(query: string): WorkflowTemplateMatch | null {
+  if (
+    !/基金/.test(query) ||
+    !/(?:稳定盈利|稳定|回撤.{0,4}(?:小|低)|上涨天数|正收益)/.test(query) ||
+    /(?:最大回撤|回撤修复|回撤后|低位区间)/.test(query)
+  ) {
+    return null;
+  }
+
+  let stableDays = 10;
+  const dayMatch = query.match(/(?:过去|近|最近)\s*(\d+)\s*个?\s*交易日/);
+  const weekMatch = query.match(/(?:过去|近|最近)\s*(\d+)\s*周/);
+  const monthMatch = query.match(/(?:过去|近|最近)\s*(\d+)\s*个?\s*月/);
+
+  if (dayMatch) stableDays = num(dayMatch[1]) ?? 10;
+  else if (weekMatch) stableDays = (num(weekMatch[1]) ?? 1) * 5;
+  else if (monthMatch) stableDays = (num(monthMatch[1]) ?? 1) * 20;
+
+  const args: Record<string, unknown> = {
+    stableDays: Math.min(60, Math.max(1, stableDays)),
+    stableReturnMin: 0,
+    positiveRatioMin: 0.7,
+    maxDrawdownMax: 2,
+    limit: 5000,
+    sortBy: "stableReturn",
+    sortOrder: "desc",
+  };
+  const fundType = parseFundType(query);
+  if (fundType) args.fundType = fundType;
+  const maxDd = query.match(
+    /最大回撤[^，。；;]{0,8}?(?:不超过|小于|低于|<=|<)\s*(\d+(?:\.\d+)?)\s*%/
+  );
+  if (maxDd) args.maxDrawdownMax = num(maxDd[1]);
+  const positiveMatch = query.match(
+    /上涨天数(?:占比)?[^，。；;]{0,8}?(?:不低于|大于|>=|>)\s*(\d+(?:\.\d+)?)\s*%/
+  );
+  if (positiveMatch) {
+    const value = num(positiveMatch[1]) ?? 70;
+    args.positiveRatioMin = value > 1 ? value / 100 : value;
+  }
+
+  return {
+    id: "fund_stable",
+    name: "基金近期稳定盈利筛选",
+    plan: {
+      version: 1,
+      template: "fund_stable",
+      variables: {},
+      steps: [
+        {
+          id: "funds",
+          op: "screen_funds",
+          description: `基金近 ${String(args.stableDays)} 个交易日稳定盈利分析`,
+          args,
+        },
+      ],
+      output: { from: "funds", limit: 5000 },
+    },
+  };
+}
+
+function matchFundBroadPlan(query: string): WorkflowTemplateMatch | null {
+  if (!/(?:基金|净值)/.test(query)) {
+    return null;
+  }
+
+  const args: Record<string, unknown> = { limit: 5000 };
+  const fundType = parseFundType(query);
+  if (fundType) args.fundType = fundType;
+  const minAge = parseMinAgeYears(query);
+  if (minAge !== undefined) args.minAgeYears = minAge;
+  const nav = parseNavBounds(query, true);
+  Object.assign(args, nav);
+
+  const returnRange = parsePercentRange(query, ["近1周", "近一周", "近1个月", "近1月", "近一月", "近3个月", "近3月", "近6个月", "近6月", "近1年", "近一年", "收益率", "收益"]);
+  let hasFilter = Boolean(fundType || minAge !== undefined || Object.keys(nav).length > 0);
+
+  if (returnRange.min !== undefined || returnRange.max !== undefined) {
+    if (/近1周|近一周/.test(query)) {
+      args.return1wMin = returnRange.min;
+      args.return1wMax = returnRange.max;
+    } else if (/近3个月|近3月/.test(query)) {
+      args.return3mMin = returnRange.min;
+      args.return3mMax = returnRange.max;
+    } else if (/近6个月|近6月/.test(query)) {
+      args.return6mMin = returnRange.min;
+      args.return6mMax = returnRange.max;
+    } else if (/近1年|近一年/.test(query)) {
+      args.return1yMin = returnRange.min;
+      args.return1yMax = returnRange.max;
+    } else {
+      args.return1mMin = returnRange.min;
+      args.return1mMax = returnRange.max;
+    }
+    hasFilter = true;
+  }
+
+  if (!hasFilter) {
+    return null;
+  }
+
+  // 模板无法解析的附加条件/自定义计算交给 AI 工作流规划器，避免漏掉条件
+  if (/(?:计算|自定义|指标|夏普|波动率|排名|前\s*\d+|回撤|上涨天数)/.test(query)) {
+    return null;
+  }
+  if (/(?:收益|收益率|涨幅|涨跌幅)/.test(query) && returnRange.min === undefined && returnRange.max === undefined) {
+    return null;
+  }
+
+  if (/(?:净值|价格)/.test(query) && (nav.navBelow !== undefined || nav.navMax !== undefined || nav.navMin !== undefined)) {
+    args.sortBy = "nav";
+    args.sortOrder = "asc";
+  } else if (!/排序|收益从高到低|涨幅/.test(query)) {
+    args.sortBy = "return1m";
+    args.sortOrder = "desc";
+  }
+
+  return {
+    id: "fund_broad",
+    name: "基金条件筛选",
+    plan: {
+      version: 1,
+      template: "fund_broad",
+      variables: {},
+      steps: [
+        {
+          id: "funds",
+          op: "screen_funds",
+          description: "按基金类型/净值/年限/收益条件筛选",
+          args,
+        },
+      ],
+      output: { from: "funds", limit: 5000 },
+    },
+  };
+}
+
+function matchStockPriceLevelsPlan(query: string): WorkflowTemplateMatch | null {
+  if (!/(?:日K|日k|日K线|历史价格|K线)/.test(query)) {
+    return null;
+  }
+
+  const tailIndex = Math.max(
+    query.lastIndexOf("存在"),
+    query.lastIndexOf("包含"),
+    query.lastIndexOf("出现"),
+    query.lastIndexOf("价位")
+  );
+  const tail = tailIndex >= 0 ? query.slice(tailIndex) : query;
+  const priceMatches = Array.from(
+    tail.matchAll(/(?<![%\d.])(\d+\.\d{2,4})(?!\d|%)/g)
+  );
+  const levels = Array.from(
+    new Set(
+      priceMatches
+        .map((item) => Number(item[1]))
+        .filter((value) => Number.isFinite(value) && value > 0)
+    )
+  ).slice(0, 10);
+
+  if (levels.length === 0) {
+    return null;
+  }
+
+  const args: Record<string, unknown> = {
+    levels,
+    matchMode: "all",
+    months: 2,
+  };
+  const monthsMatch = query.match(/近\s*(\d+)\s*个?\s*月[^，。]{0,8}(?:日K|K线)/);
+  if (monthsMatch) {
+    args.months = num(monthsMatch[1]) ?? 2;
+  }
+  const change60d = parsePercentRange(query, ["涨跌幅", "涨幅"]);
+  if (change60d.min !== undefined) args.change60dMin = change60d.min;
+  if (change60d.max !== undefined) args.change60dMax = change60d.max;
+  if (/排除\s*ST|剔除\s*ST|非\s*ST/i.test(query)) args.excludeSt = true;
+
+  return {
+    id: "stock_price_levels",
+    name: "股票历史价格集合匹配",
+    plan: {
+      version: 1,
+      template: "stock_price_levels",
+      variables: {},
+      steps: [
+        {
+          id: "matches",
+          op: "match_price_levels",
+          description: "按涨跌幅条件筛选并检查历史日K价位集合",
+          args,
+        },
+      ],
+      output: { from: "matches", limit: 5000 },
+    },
+  };
+}
+
+function matchStockScreenPlan(query: string): WorkflowTemplateMatch | null {
+  if (!/股票/.test(query) || /基金/.test(query)) {
+    return null;
+  }
+
+  const args: Record<string, unknown> = { limit: 100, sortBy: "percent", sortOrder: "desc" };
+  let hasFilter = false;
+
+  const percent = parsePercentRange(query, ["今日涨幅", "当日涨幅", "涨幅", "涨跌幅", "今日涨跌幅"]);
+  if (percent.min !== undefined) {
+    args.percentMin = percent.min;
+    hasFilter = true;
+  }
+  if (percent.max !== undefined) {
+    args.percentMax = percent.max;
+    hasFilter = true;
+  }
+
+  const turnoverMinMatch = query.match(/换手率[^，。；;]{0,8}?(?:大于|超过|高于|>=|>)\s*(\d+(?:\.\d+)?)\s*%/);
+  const turnoverMaxMatch = query.match(/换手率[^，。；;]{0,8}?(?:小于|低于|不超过|<=|<)\s*(\d+(?:\.\d+)?)\s*%/);
+  if (turnoverMinMatch) {
+    args.turnoverMin = num(turnoverMinMatch[1]);
+    hasFilter = true;
+  }
+  if (turnoverMaxMatch) {
+    args.turnoverMax = num(turnoverMaxMatch[1]);
+    hasFilter = true;
+  }
+
+  const peRange = query.match(/市盈率[^，。；;]{0,10}?(\d+(?:\.\d+)?)\s*(?:到|至|-|~)\s*(\d+(?:\.\d+)?)/);
+  if (peRange) {
+    args.peMin = num(peRange[1]);
+    args.peMax = num(peRange[2]);
+    hasFilter = true;
+  } else {
+    const peMin = query.match(/市盈率[^，。；;]{0,8}?(?:大于|超过|高于|>=|>)\s*(\d+(?:\.\d+)?)/);
+    const peMax = query.match(/市盈率[^，。；;]{0,8}?(?:小于|低于|<=|<)\s*(\d+(?:\.\d+)?)/);
+    if (peMin) {
+      args.peMin = num(peMin[1]);
+      hasFilter = true;
+    }
+    if (peMax) {
+      args.peMax = num(peMax[1]);
+      hasFilter = true;
+    }
+  }
+
+  const capMatch = query.match(/总市值[^，。；;]{0,10}?(?:大于|超过|高于|>=|>)\s*(\d+(?:\.\d+)?)\s*(亿|亿元)?/);
+  if (capMatch) {
+    const value = num(capMatch[1]);
+    if (value !== undefined) {
+      args.marketCapMin = /亿/.test(capMatch[0]) ? value * 100000000 : value;
+      hasFilter = true;
+    }
+  }
+  const capMaxMatch = query.match(/总市值[^，。；;]{0,10}?(?:小于|低于|<=|<)\s*(\d+(?:\.\d+)?)\s*(亿|亿元)?/);
+  if (capMaxMatch) {
+    const value = num(capMaxMatch[1]);
+    if (value !== undefined) {
+      args.marketCapMax = /亿/.test(capMaxMatch[0]) ? value * 100000000 : value;
+      hasFilter = true;
+    }
+  }
+
+  if (/排除\s*ST|剔除\s*ST|非\s*ST/i.test(query)) {
+    args.excludeSt = true;
+    hasFilter = true;
+  }
+  if (/创业板/.test(query)) {
+    args.board = "chinext";
+    hasFilter = true;
+  } else if (/科创板/.test(query)) {
+    args.board = "star";
+    hasFilter = true;
+  }
+
+  if (!hasFilter) {
+    return null;
+  }
+
+  if (/(?:计算|自定义|指标|夏普|波动率|排名)/.test(query)) {
+    return null;
+  }
+  if (/(?:市净率|振幅|成交量|成交额)/.test(query)) {
+    return null;
+  }
+
+  return {
+    id: "stock_screen",
+    name: "股票快照条件筛选",
+    plan: {
+      version: 1,
+      template: "stock_screen",
+      variables: {},
+      steps: [
+        {
+          id: "stocks",
+          op: "screen_stocks",
+          description: "按行情快照条件筛选股票",
+          args,
+        },
+      ],
+      output: { from: "stocks", limit: 100 },
+    },
+  };
+}
+
+export function matchWorkflowTemplate(query: string): WorkflowTemplateMatch | null {
+  const text = query.trim();
+
+  if (!text) {
+    return null;
+  }
+
+  return (
+    matchFundDrawdownPlan(text) ??
+    matchFundStablePlan(text) ??
+    matchFundBroadPlan(text) ??
+    matchStockPriceLevelsPlan(text) ??
+    matchStockScreenPlan(text)
+  );
+}
+
+export const workflowTemplateCatalog = [
+  "fund_drawdown：基金最大回撤、回撤修复、低位、低净值、成立年限等条件筛选",
+  "fund_stable：基金过去N周/月稳定盈利、上涨天数、近期最大回撤筛选",
+  "fund_broad：基金类型/净值/成立年限/收益范围条件筛选",
+  "stock_price_levels：股票近N个月日K历史价格集合匹配",
+  "stock_screen：股票涨幅/换手率/市盈率/市值/ST等快照筛选",
+];
