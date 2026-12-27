@@ -52,6 +52,7 @@ export type FundScreenMatch = FundRankingItem & {
 export type FundScreenHooks = {
   signal?: AbortSignal;
   onProgress?: (checked: number, total: number, matched: number) => void;
+  onMatch?: (item: FundScreenMatch) => void;
 };
 
 export type FundScreenResult = {
@@ -632,7 +633,7 @@ type CachedDrawdownRow = {
 };
 
 const drawdownMetricCache = new Map<string, DrawdownMetrics>();
-const drawdownCacheTtlMs = 8 * 60 * 60 * 1000;
+const drawdownCacheTtlMs = 24 * 60 * 60 * 1000;
 
 function shiftDateYears(date: string, years: number): string {
   const parsed = new Date(`${date}T00:00:00Z`);
@@ -1017,7 +1018,7 @@ export async function screenFunds(
       const periodLabel = drawdownYears > 0 ? `近${drawdownYears}年` : "成立以来";
       const recoveryPrefix = metrics.recoveryFromTrough >= 0 ? "+" : "";
 
-      matches.push({
+      const matchedItem: FundScreenMatch = {
         ...candidate,
         latestDate: metrics.latestDate,
         periodReturn: -metrics.currentDrawdown,
@@ -1040,7 +1041,9 @@ export async function screenFunds(
           `较回撤低点${recoveryPrefix}${metrics.recoveryFromTrough.toFixed(2)}%，` +
           `回撤${repaired ? "已修复" : "尚未修复"}，` +
           `最新净值${metrics.latestNav.toFixed(4)}（${metrics.latestDate}）`,
-      });
+      };
+      matches.push(matchedItem);
+      hooks?.onMatch?.(matchedItem);
     };
 
     const worker = async () => {
@@ -1063,15 +1066,28 @@ export async function screenFunds(
           let metrics = drawdownMetricCache.get(cacheKey);
 
           if (!metrics) {
-            let points = await fetchFundNavSeriesForAnalysis(candidate.code).catch(
-              () => null
-            );
+            let points: Awaited<ReturnType<typeof fetchFundNavSeriesForAnalysis>> | null =
+              null;
 
-            if (!points || points.length < 2) {
-              await new Promise((resolve) => setTimeout(resolve, 250));
-              points = await fetchFundNavSeriesForAnalysis(candidate.code).catch(
-                () => null
-              );
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              try {
+                const fetched = await fetchFundNavSeriesForAnalysis(
+                  candidate.code,
+                  drawdownYears
+                );
+                if (fetched.length >= 2) {
+                  points = fetched;
+                  break;
+                }
+              } catch {
+                // 网络抖动时重试
+              }
+
+              if (attempt < 2) {
+                await new Promise((resolve) =>
+                  setTimeout(resolve, 160 * (attempt + 1))
+                );
+              }
             }
 
             const computed = computeFundDrawdown(points ?? [], drawdownYears);
@@ -1100,7 +1116,13 @@ export async function screenFunds(
       }
     };
 
-    const workerCount = Math.min(6, Math.max(1, pool.length));
+    const configuredConcurrency = Number(process.env.TDQT_DRAWDOWN_CONCURRENCY);
+    const workerCount = Math.min(
+      Number.isFinite(configuredConcurrency) && configuredConcurrency > 0
+        ? Math.floor(configuredConcurrency)
+        : 20,
+      Math.max(1, pool.length)
+    );
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     await saveDrawdownCache(pendingCache);
 

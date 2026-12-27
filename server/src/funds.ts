@@ -387,10 +387,76 @@ export async function fetchFundRecentNav(
   return rows;
 }
 
-export async function fetchFundNavSeriesForAnalysis(
-  fundCode: string
+function shiftAnalysisDateYears(date: string, years: number): string {
+  const parsed = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime())) return date;
+  parsed.setUTCFullYear(parsed.getUTCFullYear() - years);
+  return parsed.toISOString().slice(0, 10);
+}
+
+async function fetchFundNavSeriesFromMobile(
+  code: string,
+  windowYears: number
 ): Promise<FundNavPoint[]> {
-  const code = normalizeFundCode(fundCode);
+  const items: FundNavPoint[] = [];
+  const pageSize = 800;
+  const all: FundNavPoint[] = [];
+  let cutoff = "";
+
+  for (let pageIndex = 1; pageIndex <= 20; pageIndex += 1) {
+    const url =
+      `https://fundmobapi.eastmoney.com/FundMNewApi/FundMNHisNetList` +
+      `?FCODE=${code}&IsShareNet=1&pageIndex=${pageIndex}&pageSize=${pageSize}` +
+      `&deviceid=1&plat=Android&product=EFund&version=6.2.0`;
+    const response = await fetch(url, {
+      headers: {
+        Referer: "https://fund.eastmoney.com/",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36",
+      },
+      signal: timeoutSignal(9000),
+    });
+
+    if (!response.ok) {
+      throw new StockUpstreamError(`基金历史净值接口返回异常（HTTP ${response.status}）`);
+    }
+
+    const payload = (await response.json()) as {
+      Datas?: Array<Record<string, unknown>>;
+    };
+    const datas = Array.isArray(payload.Datas) ? payload.Datas : [];
+    if (datas.length === 0) break;
+
+    for (const record of datas) {
+      const date = String(record.FSRQ ?? "");
+      const nav = Number(record.DWJZ);
+      if (!date || !Number.isFinite(nav) || nav <= 0) continue;
+      const changeRaw = Number(record.JZZZL);
+      all.push({
+        date,
+        nav,
+        accumulatedNav: null,
+        changePercent: Number.isFinite(changeRaw) ? changeRaw : null,
+      });
+    }
+
+    all.sort((left, right) => left.date.localeCompare(right.date));
+    if (all.length < 2) break;
+    const latestDate = all[all.length - 1].date;
+    if (!cutoff && windowYears > 0) {
+      cutoff = shiftAnalysisDateYears(latestDate, windowYears);
+    }
+    const earliest = all[0].date;
+    if (datas.length < pageSize) break;
+    if (cutoff && earliest <= cutoff) break;
+  }
+
+  if (all.length < 2) return items;
+  return all;
+}
+
+async function fetchFundNavSeriesFromPingzhong(
+  code: string
+): Promise<FundNavPoint[]> {
   const url = `https://fund.eastmoney.com/pingzhongdata/${code}.js`;
   const response = await fetch(url, {
     headers: {
@@ -405,23 +471,55 @@ export async function fetchFundNavSeriesForAnalysis(
     throw new StockUpstreamError(`基金历史净值接口返回异常（HTTP ${response.status}）`);
   }
 
-  const source = await response.text();
+  let source = "";
+
+  if (response.body) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+
+        if (done) {
+          source += decoder.decode();
+          break;
+        }
+
+        source += decoder.decode(value, { stream: true });
+        const markerIndex = source.indexOf("var Data_netWorthTrend");
+
+        if (markerIndex >= 0) {
+          const equalsIndex = source.indexOf("=", markerIndex);
+          const start = equalsIndex >= 0 ? source.indexOf("[", equalsIndex) : -1;
+          if (start >= 0) {
+            const markerEnd = source.indexOf("];", start);
+            if (markerEnd >= 0) {
+              source = source.slice(0, markerEnd + 2);
+              await reader.cancel().catch(() => undefined);
+              break;
+            }
+          }
+        }
+      }
+    } catch (error) {
+      if (!source.includes("Data_netWorthTrend")) {
+        throw error;
+      }
+    }
+  } else {
+    source = await response.text();
+  }
+
   const netWorth = extractJsJsonArray(source, "Data_netWorthTrend");
   const items: FundNavPoint[] = [];
 
   for (const entry of netWorth) {
-    if (!entry || typeof entry !== "object") {
-      continue;
-    }
-
+    if (!entry || typeof entry !== "object") continue;
     const record = entry as { x?: unknown; y?: unknown; equityReturn?: unknown };
     const timestamp = Number(record.x);
     const nav = Number(record.y);
-
-    if (!Number.isFinite(timestamp) || !Number.isFinite(nav) || nav <= 0) {
-      continue;
-    }
-
+    if (!Number.isFinite(timestamp) || !Number.isFinite(nav) || nav <= 0) continue;
     const changeRaw = Number(record.equityReturn);
     items.push({
       date: msToShanghaiDate(timestamp),
@@ -433,6 +531,24 @@ export async function fetchFundNavSeriesForAnalysis(
 
   items.sort((left, right) => left.date.localeCompare(right.date));
   return items;
+}
+
+export async function fetchFundNavSeriesForAnalysis(
+  fundCode: string,
+  windowYears = 3
+): Promise<FundNavPoint[]> {
+  const code = normalizeFundCode(fundCode);
+
+  try {
+    const mobileItems = await fetchFundNavSeriesFromMobile(code, windowYears);
+    if (mobileItems.length >= 2) {
+      return mobileItems;
+    }
+  } catch {
+    // 移动端接口不可用时走网页端完整历史净值
+  }
+
+  return fetchFundNavSeriesFromPingzhong(code);
 }
 
 function escapeLike(value: string): string {

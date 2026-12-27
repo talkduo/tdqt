@@ -1850,6 +1850,44 @@ function isTodayIntradayQuery(userQuery: string): boolean {
   return mentionsToday && mentionsIntradayMetric;
 }
 
+function createBatchEmitter<T>(
+  emit: (batch: T[]) => void,
+  onEach?: (item: T) => void
+): { push: (item: T) => void } {
+  let pending: T[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let lastFlush = Date.now();
+
+  const flush = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pending.length > 0) {
+      const batch = pending;
+      pending = [];
+      emit(batch);
+    }
+    lastFlush = Date.now();
+  };
+
+  return {
+    push(item) {
+      onEach?.(item);
+      pending.push(item);
+      if (pending.length >= 20 || Date.now() - lastFlush >= 250) {
+        flush();
+      } else if (!timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          flush();
+        }, 250);
+        timer.unref?.();
+      }
+    },
+  };
+}
+
 async function runAiSearchLegacy(
   userQuery: string,
   progress?: AiSearchProgress
@@ -1998,6 +2036,11 @@ async function runAiSearchLegacy(
             }
           : undefined;
 
+      const legacyFundStream = createBatchEmitter<AiSearchItem>((batch) => {
+        for (const item of batch) stockStore.set(item.code, item);
+        progress?.onItems?.(batch, "append");
+      });
+
       const fundHooks: FundScreenHooks | undefined =
         toolName === "screen_funds"
           ? {
@@ -2016,6 +2059,12 @@ async function runAiSearchLegacy(
                     `${labels} ${checked}/${totalCount}，已匹配 ${matched} 只`
                   );
                 }
+              },
+              onMatch: (match) => {
+                const item = workflowRowsToAiItems([
+                  match as unknown as WorkflowRow,
+                ])[0];
+                if (item) legacyFundStream.push(item);
               },
             }
           : undefined;
@@ -2368,6 +2417,10 @@ async function runAiSearchWorkflow(
               },
             }
           : undefined;
+      const workflowFundStream = createBatchEmitter<AiSearchItem>((batch) => {
+        progress?.onItems?.(batch, "append");
+      });
+
       const fundHooks: FundScreenHooks | undefined =
         op === "screen_funds"
           ? {
@@ -2386,6 +2439,12 @@ async function runAiSearchWorkflow(
                     `${labels} ${checked}/${totalCount}，已匹配 ${matched} 只`
                   );
                 }
+              },
+              onMatch: (match) => {
+                const item = workflowRowsToAiItems([
+                  match as unknown as WorkflowRow,
+                ])[0];
+                if (item) workflowFundStream.push(item);
               },
             }
           : undefined;
