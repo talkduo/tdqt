@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { query } from "../db";
 import { getCachedQuotes, refreshQuotesAndCache, saveQuotes } from "../quoteCache";
 import { realtimeHub } from "../realtime";
+import { fundWatchCode, getFundDirectoryMap } from "../funds";
 import { fetchQuote, normalizeStockCode, StockInputError } from "../stocks";
 
 type WatchRow = {
@@ -76,9 +77,32 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post<{ Body: AddBody }>("/api/watchlist", async (request, reply) => {
-    const code = normalizeStockCode(
-      typeof request.body?.code === "string" ? request.body.code : ""
-    );
+    const rawCode = typeof request.body?.code === "string" ? request.body.code : "";
+    const trimmedRaw = rawCode.trim();
+    let code = normalizeStockCode(rawCode);
+    let quote;
+
+    try {
+      quote = await fetchQuote(code);
+    } catch (error) {
+      // 用户直接输入 6 位基金代码时先按 A 股代码尝试；若行情不存在且基金目录中存在该代码，
+      // 自动按场外基金（OF）解析，例如 013954 -> OF013954。
+      const fundMap = /^\d{6}$/.test(trimmedRaw)
+        ? await getFundDirectoryMap().catch(() => null)
+        : null;
+
+      if (fundMap?.has(trimmedRaw)) {
+        const fundCode = fundWatchCode(trimmedRaw);
+        try {
+          quote = await fetchQuote(fundCode);
+          code = fundCode;
+        } catch {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
 
     const existing = await query<{ id: number }>(
       "SELECT id FROM watchlist_items WHERE code = $1",
@@ -88,8 +112,6 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
     if (existing.rowCount && existing.rowCount > 0) {
       throw new StockInputError("该股票或基金已在自选列表中");
     }
-
-    const quote = await fetchQuote(code);
 
     const { rows } = await query<WatchRow>(
       `INSERT INTO watchlist_items (code, name, market)

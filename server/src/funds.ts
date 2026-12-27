@@ -87,18 +87,16 @@ export function fundWatchCode(fundCode: string): string {
 
 export function isExchangeTradedFund(
   code: string,
-  name: string,
-  type: string
+  _name: string,
+  _type: string
 ): boolean {
-  if (/ETF|LOF/i.test(name) || /ETF|LOF/i.test(type)) {
+  // 以基金代码判断场内/场外：场内基金代码仅分布在沪市 5xxxxx 与深市 15/16/18xxxx；
+  // 名称中的 ETF/LOF 不能作为依据（如 ETF 联接基金、FOF-LOF 的场外份额代码为 0xxxxx）。
+  if (/^5\d{5}$/.test(code)) {
     return true;
   }
 
-  if (/^(159\d{3}|51\d{4}|52\d{4}|53\d{4}|56\d{4}|58\d{4})$/.test(code)) {
-    return true;
-  }
-
-  return /^(16\d{4}|18\d{4}|50[0126]\d{3})$/.test(code);
+  return /^(15|16|18)\d{4}$/.test(code);
 }
 
 function toSearchItem(row: FundDirectoryItem): FundSearchItem {
