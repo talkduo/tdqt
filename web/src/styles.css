@@ -2154,3 +2154,63 @@ body.resizing {
   flex-direction: column;
   padding-top: 4px;
 }
+
+
+/* 实时分时：开盘/休市/收盘时间段分割线 */
+.intraday-session-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.intraday-session-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  border-top: 1px solid transparent;
+}
+
+.intraday-session-segment > span {
+  position: absolute;
+  top: 3px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--muted);
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.intraday-session-segment.is-break {
+  background: rgba(255, 255, 255, 0.035);
+  border-top-color: var(--border);
+}
+
+.intraday-session-segment.is-break > span {
+  color: var(--text-soft);
+}
+
+.intraday-session-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--text);
+  opacity: 0.55;
+}
+
+.intraday-session-tag {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--muted);
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}

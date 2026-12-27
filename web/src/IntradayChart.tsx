@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ColorType,
   CrosshairMode,
@@ -7,10 +7,10 @@ import {
   LineSeries,
   LineStyle,
   type HistogramData,
+  type WhitespaceData,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
-  type LineData,
   type MouseEventParams,
   type Time,
 } from "lightweight-charts";
@@ -55,6 +55,22 @@ const modeTitles: Record<IntradayMode, string> = {
   "5D": "近5天分时",
   "1W": "近一周分时",
   realtime: "实时分时",
+};
+
+type SessionOverlayState = {
+  lines: Array<{ key: string; x: number; label?: string }>;
+  segments: Array<{
+    key: string;
+    left: number;
+    width: number;
+    label: string;
+    kind: "open" | "break";
+  }>;
+};
+
+const emptySessionOverlay: SessionOverlayState = {
+  lines: [],
+  segments: [],
 };
 
 function filterItemsForMode(
@@ -165,7 +181,10 @@ function roundTickLabel(label: string): string {
   return `${String(roundedHour).padStart(2, "0")}:${String(roundedMinute).padStart(2, "0")}`;
 }
 
-function buildChartPoints(items: IntradayPoint[]): ChartPoint[] {
+function buildChartPoints(
+  items: IntradayPoint[],
+  realtime = false
+): ChartPoint[] {
   if (items.length === 0) {
     return [];
   }
@@ -174,7 +193,7 @@ function buildChartPoints(items: IntradayPoint[]): ChartPoint[] {
 
   return items.map((item, index) => ({
     ...item,
-    chartTime: start + index * 60,
+    chartTime: realtime ? item.time : start + index * 60,
   }));
 }
 
@@ -185,6 +204,10 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   const avgRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const baseLineRef = useRef<IPriceLine | null>(null);
+  const baseLineOwnerRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const priceSegmentsRef = useRef<ISeriesApi<"Line">[]>([]);
+  const avgSegmentsRef = useRef<ISeriesApi<"Line">[]>([]);
+  const lastPriceSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const viewKeyRef = useRef("");
   const pointsRef = useRef<ChartPoint[]>([]);
   const labelInfoRef = useRef(new Map<number, LabelInfo>());
@@ -195,6 +218,9 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<ChartPoint | null>(null);
+  const [sessionOverlay, setSessionOverlay] =
+    useState<SessionOverlayState>(emptySessionOverlay);
+  const lastRealtimeBarCountRef = useRef(0);
   const fetchDays: 1 | 5 = mode === "minute" ? 1 : 5;
   const viewKey = `${code}|${mode}`;
 
@@ -202,7 +228,144 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     () => filterItemsForMode(rawItems, mode),
     [rawItems, mode]
   );
-  const points = useMemo(() => buildChartPoints(items), [items]);
+  const points = useMemo(
+    () => buildChartPoints(items, mode === "realtime"),
+    [items, mode]
+  );
+
+  const refreshSessionOverlay = useCallback(() => {
+    const chart = chartRef.current;
+    const currentPoints = pointsRef.current;
+
+    if (
+      !chart ||
+      modeRef.current !== "realtime" ||
+      currentPoints.length === 0
+    ) {
+      setSessionOverlay((previous) =>
+        previous.lines.length === 0 && previous.segments.length === 0
+          ? previous
+          : emptySessionOverlay
+      );
+      return;
+    }
+
+    const timeScale = chart.timeScale();
+    const first = currentPoints[0];
+    const last = currentPoints[currentPoints.length - 1];
+    const gaps: Array<{ start: number; end: number }> = [];
+
+    for (let index = 1; index < currentPoints.length; index += 1) {
+      if (
+        currentPoints[index].chartTime - currentPoints[index - 1].chartTime >
+        120
+      ) {
+        gaps.push({
+          start: currentPoints[index - 1].chartTime,
+          end: currentPoints[index].chartTime,
+        });
+      }
+    }
+
+    const lines: SessionOverlayState["lines"] = [];
+    const toX = (time: number): number | null => {
+      const x = timeScale.timeToCoordinate(time as Time);
+      return x === null || !Number.isFinite(x) ? null : x;
+    };
+    const openX = toX(first.chartTime);
+
+    if (openX !== null) {
+      lines.push({ key: "open", x: openX });
+    }
+
+    gaps.forEach((gap, index) => {
+      const startX = toX(gap.start);
+      const endX = toX(gap.end);
+
+      if (startX !== null) {
+        lines.push({ key: `gap-start-${index}`, x: startX });
+      }
+
+      if (endX !== null) {
+        lines.push({ key: `gap-end-${index}`, x: endX });
+      }
+    });
+
+    const closeX = toX(last.chartTime);
+
+    if (closeX !== null) {
+      lines.push({ key: "close", x: closeX, label: "收盘" });
+    }
+
+    const segments: SessionOverlayState["segments"] = [];
+
+    if (gaps.length > 0) {
+      let cursor = first.chartTime;
+
+      gaps.forEach((gap, index) => {
+        const startX = toX(cursor);
+        const breakStartX = toX(gap.start);
+        const breakEndX = toX(gap.end);
+
+        if (
+          startX !== null &&
+          breakStartX !== null &&
+          breakStartX - startX > 4
+        ) {
+          segments.push({
+            key: `open-${index}`,
+            left: startX,
+            width: breakStartX - startX,
+            label: "开盘",
+            kind: "open",
+          });
+        }
+
+        if (
+          breakStartX !== null &&
+          breakEndX !== null &&
+          breakEndX - breakStartX > 4
+        ) {
+          segments.push({
+            key: `break-${index}`,
+            left: breakStartX,
+            width: breakEndX - breakStartX,
+            label: "休市",
+            kind: "break",
+          });
+        }
+
+        cursor = gap.end;
+      });
+
+      const lastStartX = toX(cursor);
+      const closeSegX = toX(last.chartTime);
+
+      if (
+        lastStartX !== null &&
+        closeSegX !== null &&
+        closeSegX - lastStartX > 4
+      ) {
+        segments.push({
+          key: "open-last",
+          left: lastStartX,
+          width: closeSegX - lastStartX,
+          label: "开盘",
+          kind: "open",
+        });
+      }
+    } else if (openX !== null && closeX !== null && closeX - openX > 4) {
+      segments.push({
+        key: "open-0",
+        left: openX,
+        width: closeX - openX,
+        label: "开盘",
+        kind: "open",
+      });
+    }
+
+    setSessionOverlay({ lines, segments });
+  }, []);
   const prevClose = useMemo(
     () =>
       points.at(-1)?.prevClose ??
@@ -356,7 +519,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
       },
       timeScale: {
         borderColor: palette.border,
-        rightOffset: 2,
+        rightOffset: mode === "realtime" ? 0 : 2,
         lockVisibleTimeRangeOnResize: true,
         timeVisible: true,
         secondsVisible: false,
@@ -366,6 +529,10 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
           let info = labelInfoRef.current.get(key);
 
           if (!info) {
+            if (currentMode === "realtime") {
+              return "";
+            }
+
             const currentPoints = pointsRef.current;
 
             if (currentPoints.length === 0) {
@@ -428,7 +595,11 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
           const currentPoints = pointsRef.current;
           let info = labelInfoRef.current.get(key);
 
-          if (!info && currentPoints.length > 0) {
+          if (
+            !info &&
+            modeRef.current !== "realtime" &&
+            currentPoints.length > 0
+          ) {
             const index = Math.round(
               (key - currentPoints[0].chartTime) / 60
             );
@@ -509,13 +680,20 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     panes[1]?.setStretchFactor(1);
 
     multiTickRef.current = null;
+    lastRealtimeBarCountRef.current = 0;
     viewKeyRef.current = "";
     chartRef.current = chart;
     priceRef.current = priceSeries;
     avgRef.current = avgSeries;
     volumeRef.current = volumeSeries;
+    priceSegmentsRef.current = [priceSeries];
+    avgSegmentsRef.current = [avgSeries];
+    lastPriceSeriesRef.current = priceSeries;
     baseLineRef.current = null;
-    viewKeyRef.current = "";
+    baseLineOwnerRef.current = null;
+    setSessionOverlay(
+      mode === "realtime" ? emptySessionOverlay : emptySessionOverlay
+    );
 
     const handleCrosshairMove = (param: MouseEventParams<Time>) => {
       if (!param.time) {
@@ -532,7 +710,23 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
 
     chart.subscribeCrosshairMove(handleCrosshairMove);
 
+    let frame = 0;
+    const scheduleOverlayRefresh = () => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(refreshSessionOverlay);
+    };
+    const resizeObserver = new ResizeObserver(scheduleOverlayRefresh);
+    resizeObserver.observe(container);
+    chart
+      .timeScale()
+      .subscribeVisibleLogicalRangeChange(scheduleOverlayRefresh);
+
     return () => {
+      window.cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      chart
+        .timeScale()
+        .unsubscribeVisibleLogicalRangeChange(scheduleOverlayRefresh);
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       chart.remove();
       chartRef.current = null;
@@ -540,8 +734,13 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
       avgRef.current = null;
       volumeRef.current = null;
       baseLineRef.current = null;
+      baseLineOwnerRef.current = null;
+      priceSegmentsRef.current = [];
+      avgSegmentsRef.current = [];
+      lastPriceSeriesRef.current = null;
+      setSessionOverlay(emptySessionOverlay);
     };
-  }, [theme, mode]);
+  }, [theme, mode, refreshSessionOverlay]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -556,24 +755,65 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     const palette = palettes[theme];
     const previousRange = chart.timeScale().getVisibleLogicalRange();
 
-    const priceData: LineData<Time>[] = points.map((point) => ({
-      time: point.chartTime as Time,
-      value: point.price,
-    }));
-    const avgData: LineData<Time>[] = points.map((point) => ({
-      time: point.chartTime as Time,
-      value: point.avgPrice,
-    }));
-    const volumeData: HistogramData<Time>[] = points.map((point, index) => {
+    const segments: ChartPoint[][] = [];
+    let currentSegment: ChartPoint[] = [];
+
+    points.forEach((point, index) => {
+      if (
+        mode === "realtime" &&
+        index > 0 &&
+        point.chartTime - points[index - 1].chartTime > 120
+      ) {
+        if (currentSegment.length > 0) {
+          segments.push(currentSegment);
+        }
+
+        currentSegment = [];
+      }
+
+      currentSegment.push(point);
+    });
+
+    if (currentSegment.length > 0) {
+      segments.push(currentSegment);
+    }
+
+    const volumeData: Array<HistogramData<Time> | WhitespaceData<Time>> = [];
+    let previousChartTime: number | null = null;
+    let lunchBarCount = 0;
+    const maxLunchBars = 24;
+
+    points.forEach((point, index) => {
+      if (
+        mode === "realtime" &&
+        previousChartTime !== null &&
+        point.chartTime - previousChartTime > 120
+      ) {
+        // 实时模式在午间休市插入少量空白柱作为休市区间（最多 24 根宽度），
+        // 同时断开各交易时段折线，避免线条横穿休市区域
+        const gapMinutes = Math.round((point.chartTime - previousChartTime) / 60);
+        const lunchBars = Math.min(Math.max(gapMinutes - 1, 1), maxLunchBars);
+
+        for (let slot = 1; slot <= lunchBars; slot += 1) {
+          const time =
+            previousChartTime +
+            Math.round(((point.chartTime - previousChartTime) * slot) / (lunchBars + 1));
+          volumeData.push({ time: time as Time });
+          lunchBarCount += 1;
+        }
+      }
+
       const reference =
         point.prevClose ??
         (index > 0 ? points[index - 1].price : point.price);
-      return {
+
+      volumeData.push({
         time: point.chartTime as Time,
         value: point.volume,
         color:
           point.price >= reference ? palette.volumeUp : palette.volumeDown,
-      };
+      });
+      previousChartTime = point.chartTime;
     });
 
     if (points.length > 0) {
@@ -584,24 +824,138 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
         precision,
         minMove: precision === 3 ? 0.001 : 0.01,
       };
-      priceSeries.applyOptions({
-        priceFormat,
-        priceLineColor: palette.price,
-      });
-      avgSeries.applyOptions({ priceFormat });
+      priceRef.current?.applyOptions({ priceFormat });
+      avgRef.current?.applyOptions({ priceFormat });
+      priceSegmentsRef.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+      avgSegmentsRef.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
     }
 
-    priceSeries.setData(priceData);
-    avgSeries.setData(avgData);
+    const ensureSegmentSeries = (segmentIndex: number) => {
+      while (priceSegmentsRef.current.length <= segmentIndex) {
+        const series = chart.addSeries(
+          LineSeries,
+          {
+            color: palette.price,
+            lineWidth: 1,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            priceLineStyle: LineStyle.Dashed,
+            priceLineColor: palette.price,
+            crosshairMarkerVisible: false,
+          },
+          0
+        );
+        priceSegmentsRef.current.push(series);
+      }
+
+      while (avgSegmentsRef.current.length <= segmentIndex) {
+        const series = chart.addSeries(
+          LineSeries,
+          {
+            color: palette.avg,
+            lineWidth: 1,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          },
+          0
+        );
+        avgSegmentsRef.current.push(series);
+      }
+    };
+
+    segments.forEach((segment, segmentIndex) => {
+      ensureSegmentSeries(segmentIndex);
+      const priceSegmentSeries = priceSegmentsRef.current[segmentIndex];
+      const avgSegmentSeries = avgSegmentsRef.current[segmentIndex];
+
+      if (!priceSegmentSeries || !avgSegmentSeries) {
+        return;
+      }
+
+      const isLastSegment = segmentIndex === segments.length - 1;
+      const segmentLast = segment[segment.length - 1];
+      const segmentPriceLineColor =
+        segmentLast.price >= (segmentLast.prevClose ?? segmentLast.price)
+          ? palette.up
+          : palette.down;
+
+      priceSegmentSeries.applyOptions({
+        priceLineVisible: isLastSegment,
+        lastValueVisible: isLastSegment,
+        priceLineColor: segmentPriceLineColor,
+      });
+
+      priceSegmentSeries.setData(
+        segment.map((point) => ({
+          time: point.chartTime as Time,
+          value: point.price,
+        }))
+      );
+      avgSegmentSeries.setData(
+        segment.map((point) => ({
+          time: point.chartTime as Time,
+          value: point.avgPrice,
+        }))
+      );
+    });
+
+    for (
+      let index = segments.length;
+      index < priceSegmentsRef.current.length;
+      index += 1
+    ) {
+      priceSegmentsRef.current[index]?.applyOptions({
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      priceSegmentsRef.current[index]?.setData([]);
+    }
+
+    for (
+      let index = segments.length;
+      index < avgSegmentsRef.current.length;
+      index += 1
+    ) {
+      avgSegmentsRef.current[index]?.setData([]);
+    }
+
+    lastPriceSeriesRef.current =
+      priceSegmentsRef.current[Math.max(segments.length - 1, 0)] ?? null;
+
+    if (points.length > 0 && lastPriceSeriesRef.current) {
+      const lastPrice = points[points.length - 1].price;
+      const precision = lastPrice < 10 ? 3 : 2;
+      const priceFormat = {
+        type: "price" as const,
+        precision,
+        minMove: precision === 3 ? 0.001 : 0.01,
+      };
+      priceRef.current?.applyOptions({ priceFormat });
+      avgRef.current?.applyOptions({ priceFormat });
+      priceSegmentsRef.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+      avgSegmentsRef.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+    }
+
     volumeSeries.setData(volumeData);
 
-    if (baseLineRef.current) {
-      priceSeries.removePriceLine(baseLineRef.current);
+    if (baseLineRef.current && baseLineOwnerRef.current) {
+      baseLineOwnerRef.current.removePriceLine(baseLineRef.current);
       baseLineRef.current = null;
+      baseLineOwnerRef.current = null;
     }
 
     if (prevClose !== null && prevClose > 0) {
-      baseLineRef.current = priceSeries.createPriceLine({
+      const owner = lastPriceSeriesRef.current ?? priceSeries;
+      baseLineRef.current = owner.createPriceLine({
         price: prevClose,
         color: palette.baseline,
         lineWidth: 1,
@@ -609,9 +963,31 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
         axisLabelVisible: true,
         title: "昨收",
       });
+      baseLineOwnerRef.current = owner;
     }
 
-    if (viewKeyRef.current !== viewKey) {
+    const totalBars = points.length + lunchBarCount;
+
+    if (mode === "realtime") {
+      if (totalBars > 0) {
+        const shouldReset =
+          viewKeyRef.current !== viewKey ||
+          lastRealtimeBarCountRef.current !== totalBars;
+
+        if (shouldReset) {
+          viewKeyRef.current = viewKey;
+          lastRealtimeBarCountRef.current = totalBars;
+          // 右侧默认留出 20% 空白，用于最新价持续更新
+          const visibleBars = totalBars / 0.8;
+          chart.timeScale().setVisibleLogicalRange({
+            from: 0,
+            to: visibleBars - 1,
+          });
+        } else if (previousRange) {
+          chart.timeScale().setVisibleLogicalRange(previousRange);
+        }
+      }
+    } else if (viewKeyRef.current !== viewKey) {
       if (points.length > 0) {
         viewKeyRef.current = viewKey;
         chart.timeScale().fitContent();
@@ -621,10 +997,11 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     }
 
     setHover(null);
-  }, [points, theme, viewKey, prevClose]);
+    window.requestAnimationFrame(refreshSessionOverlay);
+  }, [points, theme, viewKey, prevClose, mode, refreshSessionOverlay]);
 
   useEffect(() => {
-    const priceSeries = priceRef.current;
+    const priceSeries = lastPriceSeriesRef.current ?? priceRef.current;
 
     if (!priceSeries || points.length === 0 || !liveQuote || mode === "yesterday") {
       return;
@@ -727,6 +1104,33 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
 
       <div className="chart-plot">
         <div className="chart-canvas" ref={containerRef} />
+
+        {mode === "realtime" &&
+          (sessionOverlay.lines.length > 0 ||
+            sessionOverlay.segments.length > 0) && (
+            <div className="intraday-session-overlay" aria-hidden="true">
+              {sessionOverlay.segments.map((segment) => (
+                <div
+                  key={segment.key}
+                  className={`intraday-session-segment${segment.kind === "break" ? " is-break" : ""}`}
+                  style={{ left: segment.left, width: segment.width }}
+                >
+                  <span>{segment.label}</span>
+                </div>
+              ))}
+              {sessionOverlay.lines.map((line) => (
+                <div
+                  key={line.key}
+                  className="intraday-session-line"
+                  style={{ left: line.x }}
+                >
+                  {line.label && (
+                    <span className="intraday-session-tag">{line.label}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
         {loading && <div className="chart-overlay">分时加载中...</div>}
 
