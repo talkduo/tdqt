@@ -1319,18 +1319,24 @@ body.resizing .search-split-divider::before {
   background: rgba(128, 128, 128, 0.14);
 }
 
-.chart-chat {
-  position: fixed;
-  top: 40px;
-  right: 0;
-  bottom: 0;
-  z-index: 50;
-  width: 390px;
-  max-width: 100vw;
+.chat-host {
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
   border-left: 1px solid var(--border-strong);
+}
+
+.chart-chat {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
 }
 
 .chat-head {

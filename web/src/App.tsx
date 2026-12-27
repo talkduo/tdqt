@@ -1236,9 +1236,9 @@ export default function App() {
       <main
         className={`layout${view === "market" ? "" : " page-hidden"}`}
         style={{
-          gridTemplateColumns: leftCollapsed
-            ? "48px minmax(0, 1fr)"
-            : `${leftWidth}px minmax(0, 1fr)`,
+          gridTemplateColumns: `${leftCollapsed ? "48px" : `${leftWidth}px`} minmax(0, 1fr)${
+            chatOpen && selectedItem ? " 360px" : ""
+          }`,
         }}
       >
         <aside
@@ -1768,6 +1768,22 @@ export default function App() {
             )}
           </div>
         </section>
+
+        {chatOpen && selectedItem && (
+          <aside className="chat-host">
+            <ChartChat
+              context={{
+                code: selectedItem.code,
+                name: selectedItem.name || selectedItem.code,
+                period: isKlinePeriod(period) ? period : "day",
+                from: rangeKey === "ALL" ? "" : currentRange.from,
+                to: rangeKey === "ALL" ? "" : currentRange.to,
+                isFund: isFundSelected,
+              }}
+              onClose={() => setChatOpen(false)}
+            />
+          </aside>
+        )}
       </main>
 
       {chartMenu && selectedItem && (
@@ -1788,25 +1804,6 @@ export default function App() {
         </div>
       )}
 
-      {chatOpen && selectedItem && (
-        <div
-          className={`chat-host${
-            view === "market" ? "" : " chat-host-hidden"
-          }`}
-        >
-          <ChartChat
-            context={{
-              code: selectedItem.code,
-              name: selectedItem.name || selectedItem.code,
-              period: isKlinePeriod(period) ? period : "day",
-              from: rangeKey === "ALL" ? "" : currentRange.from,
-              to: rangeKey === "ALL" ? "" : currentRange.to,
-              isFund: isFundSelected,
-            }}
-            onClose={() => setChatOpen(false)}
-          />
-        </div>
-      )}
     </div>
   );
 }
