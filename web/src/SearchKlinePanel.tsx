@@ -25,6 +25,8 @@ type Props = {
   item: AiSearchItem;
   items: AiSearchItem[];
   theme: Theme;
+  sessionSplit?: boolean;
+  showBreakData?: boolean;
   leftCollapsed?: boolean;
   onExpandLeft?: () => void;
   onSelect: (item: AiSearchItem) => void;
@@ -104,6 +106,8 @@ export function SearchKlinePanel({
   item,
   items,
   theme,
+  sessionSplit = true,
+  showBreakData = true,
   leftCollapsed = false,
   onExpandLeft,
   onSelect,
@@ -258,6 +262,8 @@ export function SearchKlinePanel({
             mode={intradayMode as IntradayMode}
             theme={theme}
             liveQuote={null}
+            sessionSplit={sessionSplit}
+            showBreakData={showBreakData}
           />
         ) : (
           <CandleChart

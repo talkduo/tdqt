@@ -1002,6 +1002,39 @@ export default function App() {
             >
               设置
             </button>
+            <div className="view-menu-wrap" ref={viewMenuRef}>
+              <button
+                type="button"
+                className={viewMenuOpen ? "open" : undefined}
+                onClick={() => setViewMenuOpen((previous) => !previous)}
+              >
+                视图
+              </button>
+              {viewMenuOpen && (
+                <div className="view-menu" role="menu">
+                  <label className="view-menu-item">
+                    <input
+                      type="checkbox"
+                      checked={sessionSplit}
+                      onChange={(event) => setSessionSplit(event.target.checked)}
+                    />
+                    <span>分隔</span>
+                  </label>
+                  {sessionSplit && (
+                    <label className="view-menu-item view-menu-sub">
+                      <input
+                        type="checkbox"
+                        checked={showBreakData}
+                        onChange={(event) =>
+                          setShowBreakData(event.target.checked)
+                        }
+                      />
+                      <span>显示休市时数据</span>
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
           </nav>
         </div>
 
@@ -1058,6 +1091,8 @@ export default function App() {
         <SearchPage
           existingCodes={items.map((item) => item.code)}
           theme={theme}
+          sessionSplit={sessionSplit}
+          showBreakData={showBreakData}
           onWatchAdded={() => {
             void loadWatchlist();
             void loadAlertState();
@@ -1345,42 +1380,6 @@ export default function App() {
                     {option.label}
                   </button>
                 ))}
-              </div>
-
-              <div className="view-menu-wrap" ref={viewMenuRef}>
-                <button
-                  type="button"
-                  className={`btn small${viewMenuOpen ? " primary" : ""}`}
-                  onClick={() => setViewMenuOpen((previous) => !previous)}
-                >
-                  视图
-                </button>
-                {viewMenuOpen && (
-                  <div className="view-menu" role="menu">
-                    <label className="view-menu-item">
-                      <input
-                        type="checkbox"
-                        checked={sessionSplit}
-                        onChange={(event) =>
-                          setSessionSplit(event.target.checked)
-                        }
-                      />
-                      <span>分隔</span>
-                    </label>
-                    {sessionSplit && (
-                      <label className="view-menu-item view-menu-sub">
-                        <input
-                          type="checkbox"
-                          checked={showBreakData}
-                          onChange={(event) =>
-                            setShowBreakData(event.target.checked)
-                          }
-                        />
-                        <span>显示休市时数据</span>
-                      </label>
-                    )}
-                  </div>
-                )}
               </div>
 
               {selectedItem && (

@@ -513,6 +513,18 @@ button:disabled {
 
 .view-menu-wrap {
   position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.main-nav button.open {
+  color: var(--text);
+}
+
+.main-nav .view-menu {
+  top: calc(100% + 12px);
+  right: auto;
+  left: 0;
 }
 
 .view-menu {

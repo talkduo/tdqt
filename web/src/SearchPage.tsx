@@ -21,6 +21,8 @@ type Theme = "light" | "dark";
 type SearchPageProps = {
   existingCodes: string[];
   theme: Theme;
+  sessionSplit: boolean;
+  showBreakData: boolean;
   onWatchAdded: () => void;
   onOpenSettings: () => void;
 };
@@ -159,6 +161,8 @@ function CheckIcon() {
 export function SearchPage({
   existingCodes,
   theme,
+  sessionSplit,
+  showBreakData,
   onWatchAdded,
   onOpenSettings,
 }: SearchPageProps) {
@@ -970,6 +974,8 @@ export function SearchPage({
               item={previewItem}
               items={task.items}
               theme={theme}
+              sessionSplit={sessionSplit}
+              showBreakData={showBreakData}
               leftCollapsed={!leftVisible}
               onExpandLeft={() => setLeftClosed(false)}
               onSelect={(next) => openPreview(next.code)}
