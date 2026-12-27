@@ -32,17 +32,26 @@ const minRightPaneWidth = 340;
 const splitDividerWidth = 8;
 
 const examples = [
+  "过去 2 周稳定盈利的基金",
   "2个月涨跌幅在 2% 到 3% 之间，且近 2 个月日K线价格中存在 9.143 和 9.168 的股票",
   "今日涨幅在 3% 到 7% 之间且换手率大于 5% 的股票，排除 ST",
   "市盈率 10 到 20、总市值大于 500 亿的股票",
 ];
 
-function formatPrice(value: number | null): string {
+function formatPrice(value: number | null, isFund = false): string {
   if (value === null || !Number.isFinite(value)) {
     return "--";
   }
 
-  return value.toFixed(value < 10 ? 3 : 2);
+  return isFund ? value.toFixed(4) : value.toFixed(value < 10 ? 3 : 2);
+}
+
+function isFundCode(code: string): boolean {
+  return code.startsWith("OF");
+}
+
+function displaySearchCode(code: string): string {
+  return code.startsWith("OF") ? `${code.slice(2)} · 基金` : code;
 }
 
 function formatPercent(value: number | null): string {
@@ -738,7 +747,7 @@ export function SearchPage({
                 setError(null);
               }
             }}
-            placeholder="例如：2个月涨跌幅在 2% 到 3% 之间，且近 2 个月 K 线价格中存在 9.143 和 9.168 的股票"
+            placeholder="例如：过去 2 周稳定盈利的基金；或 2个月涨跌幅在 2% 到 3% 且近2个月日K存在 9.143、9.168 的股票"
             spellCheck={false}
           />
 
@@ -803,7 +812,7 @@ export function SearchPage({
       {task && (
         <section className="settings-section search-results-section">
           <div className="section-head">
-            <h2>匹配股票</h2>
+            <h2>匹配结果</h2>
             <span className="section-hint">
               {task.status === "running"
                 ? `已生成 ${task.items.length} 只`
@@ -860,13 +869,18 @@ export function SearchPage({
                 <span>股票</span>
                 <span className="search-col-num">最新价</span>
                 <span className="search-col-num">涨跌幅</span>
-                <span className="search-col-num">近60日</span>
+                <span className="search-col-num">
+                  {task.items.some((entry) => isFundCode(entry.code))
+                    ? "区间涨跌"
+                    : "近60日"}
+                </span>
                 {hasNotes && <span>匹配说明</span>}
                 <span className="search-col-action">操作</span>
               </div>
 
               {task.items.map((item) => {
                 const inWatch = watchSet.has(item.code);
+                const isFund = isFundCode(item.code);
 
                 return (
                   <div
@@ -878,16 +892,18 @@ export function SearchPage({
                     <button
                       type="button"
                       className="search-stock-cell search-stock-button"
-                      title="查看K线"
+                      title={isFund ? "查看净值走势" : "查看K线"}
                       onClick={() => openPreview(item.code)}
                     >
                       <span className="search-stock-name">
                         {item.name || item.code}
                       </span>
-                      <span className="search-stock-code">{item.code}</span>
+                      <span className="search-stock-code">
+                        {displaySearchCode(item.code)}
+                      </span>
                     </button>
                     <span className="search-col-num">
-                      {formatPrice(item.price)}
+                      {formatPrice(item.price, isFund)}
                     </span>
                     <span
                       className={`search-col-num ${percentClass(item.percent)}`}
@@ -909,7 +925,11 @@ export function SearchPage({
                         type="button"
                         className="search-add-icon search-chart-icon"
                         title="查看K线"
-                        aria-label={`查看 ${item.code} 的K线`}
+                        aria-label={
+                          isFund
+                            ? `查看 ${item.code} 的净值走势`
+                            : `查看 ${item.code} 的K线`
+                        }
                         onClick={() => openPreview(item.code)}
                       >
                         <ChartIcon />

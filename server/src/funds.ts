@@ -44,7 +44,15 @@ const quoteCacheTtlMs = 60 * 1000;
 const navCacheTtlMs = 30 * 60 * 1000;
 
 let directoryRefresh: Promise<void> | null = null;
+let directoryMapCache: {
+  at: number;
+  map: Map<string, { name: string; type: string }>;
+} | null = null;
 const fundQuoteCache = new Map<string, { at: number; quote: Quote }>();
+const fundRecentNavCache = new Map<
+  string,
+  { at: number; rows: FundNavPoint[] }
+>();
 const fundNavCache = new Map<
   string,
   { at: number; name: string; items: FundNavPoint[] }
@@ -211,6 +219,7 @@ function saveDirectory(items: FundDirectoryItem[]): void {
     }
     metaStatement.run(directoryMetaKey, now);
     db.exec("COMMIT");
+    directoryMapCache = null;
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
@@ -270,6 +279,92 @@ export async function ensureFundDirectory(): Promise<void> {
       // 后台刷新失败时继续使用缓存目录
     });
   }
+}
+
+export async function getFundDirectoryMap(): Promise<
+  Map<string, { name: string; type: string }>
+> {
+  if (directoryMapCache && Date.now() - directoryMapCache.at < 10 * 60 * 1000) {
+    return directoryMapCache.map;
+  }
+
+  await ensureFundDirectory().catch(() => undefined);
+  const { rows } = await query<{ code: string; name: string; type: string }>(
+    "SELECT code, name, type FROM fund_directory"
+  );
+  const map = new Map<string, { name: string; type: string }>();
+
+  for (const row of rows) {
+    map.set(row.code, { name: row.name, type: row.type });
+  }
+
+  directoryMapCache = { at: Date.now(), map };
+  return map;
+}
+
+async function fetchFundNavRowsFromLsjz(
+  fundCode: string,
+  pageSize: number
+): Promise<FundNavRow[]> {
+  const url = `https://api.fund.eastmoney.com/f10/lsjz?fundCode=${fundCode}&pageIndex=1&pageSize=${pageSize}`;
+  const response = await fetch(url, {
+    headers: {
+      Referer: "https://fundf10.eastmoney.com/",
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+    },
+    signal: timeoutSignal(12000),
+  });
+
+  if (!response.ok) {
+    throw new StockUpstreamError(`基金净值接口返回异常（HTTP ${response.status}）`);
+  }
+
+  const payload = (await response.json()) as {
+    Data?: { LSJZList?: FundNavRow[] };
+  };
+  return payload.Data?.LSJZList ?? [];
+}
+
+export async function fetchFundRecentNav(
+  fundCode: string,
+  tradingDays: number
+): Promise<FundNavPoint[]> {
+  const code = normalizeFundCode(fundCode);
+  const days = Math.min(160, Math.max(5, Math.floor(tradingDays)));
+  const cacheKey = `${code}:${days}`;
+  const cached = fundRecentNavCache.get(cacheKey);
+
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
+    return cached.rows;
+  }
+
+  const list = await fetchFundNavRowsFromLsjz(code, days);
+  const rows: FundNavPoint[] = list
+    .map((row) => {
+      const nav = Number(row.DWJZ);
+      const changeRaw = Number(row.JZZZL);
+      const accumulated = Number(row.LJJZ);
+
+      if (!Number.isFinite(nav) || nav <= 0) {
+        return null;
+      }
+
+      return {
+        date: String(row.FSRQ ?? ""),
+        nav,
+        accumulatedNav: Number.isFinite(accumulated) ? accumulated : null,
+        changePercent: Number.isFinite(changeRaw) ? changeRaw : null,
+      } as FundNavPoint;
+    })
+    .filter((row): row is FundNavPoint => Boolean(row && row.date))
+    .sort((left, right) => left.date.localeCompare(right.date));
+
+  if (rows.length > 0) {
+    fundRecentNavCache.set(cacheKey, { at: Date.now(), rows });
+  }
+
+  return rows;
 }
 
 function escapeLike(value: string): string {

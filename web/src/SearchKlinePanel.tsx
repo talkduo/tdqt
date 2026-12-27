@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { api, type AiSearchItem, type Kline } from "./api";
 import { CandleChart } from "./CandleChart";
+import { FundChart } from "./FundChart";
 import { IntradayChart, type IntradayMode } from "./IntradayChart";
 
 type Theme = "light" | "dark";
@@ -51,6 +52,8 @@ const rangeOptions: Array<{ value: RangeKey; label: string }> = [
   { value: "1Y", label: "近1年" },
 ];
 
+const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y"];
+
 const rangeMonths: Record<Exclude<RangeKey, IntradayRange>, number> = {
   "1M": 1,
   "3M": 3,
@@ -86,12 +89,20 @@ function quickRange(key: Exclude<RangeKey, IntradayRange>): {
   return { from: toDateInput(from), to: toDateInput(to) };
 }
 
-function formatPrice(value: number | null): string {
+function formatPrice(value: number | null, isFund = false): string {
   if (value === null || !Number.isFinite(value)) {
     return "--";
   }
 
-  return value.toFixed(value < 10 ? 3 : 2);
+  return isFund ? value.toFixed(4) : value.toFixed(value < 10 ? 3 : 2);
+}
+
+function isFundItem(code: string): boolean {
+  return code.startsWith("OF");
+}
+
+function displayAssetCode(code: string): string {
+  return code.startsWith("OF") ? code.slice(2) : code;
 }
 
 function formatPercent(value: number | null): string {
@@ -115,13 +126,24 @@ export function SearchKlinePanel({
 }: Props) {
   const [period, setPeriod] = useState<KlinePeriod>("day");
   const [rangeKey, setRangeKey] = useState<RangeKey>("3M");
-  const intradayMode = isIntradayRange(rangeKey) ? rangeKey : null;
+  const isFund = isFundItem(item.code);
+  const effectiveRangeKey: RangeKey =
+    isFund && !fundRangeKeys.includes(rangeKey) ? "3M" : rangeKey;
+  const intradayMode = isIntradayRange(effectiveRangeKey)
+    ? effectiveRangeKey
+    : null;
   const [rows, setRows] = useState<Kline[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (intradayMode) {
+    if (isFund && !fundRangeKeys.includes(rangeKey)) {
+      setRangeKey("3M");
+    }
+  }, [isFund, rangeKey]);
+
+  useEffect(() => {
+    if (isFund || intradayMode) {
       setRows([]);
       setLoading(false);
       setError(null);
@@ -157,12 +179,14 @@ export function SearchKlinePanel({
     return () => {
       cancelled = true;
     };
-  }, [item.code, period, intradayMode]);
+  }, [item.code, period, intradayMode, isFund]);
 
   const index = items.findIndex((entry) => entry.code === item.code);
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "日K";
-  const quick = isIntradayRange(rangeKey) ? null : quickRange(rangeKey);
+  const quick = isIntradayRange(effectiveRangeKey)
+    ? null
+    : quickRange(effectiveRangeKey);
   const direction =
     item.percent === null || !Number.isFinite(item.percent) || item.percent === 0
       ? "flat"
@@ -176,8 +200,13 @@ export function SearchKlinePanel({
         <div className="search-kline-head-top">
           <div className="search-kline-title">
             <strong>{item.name || item.code}</strong>
-            <span className="search-kline-code">{item.code}</span>
-            <span className="search-kline-price">{formatPrice(item.price)}</span>
+            <span className="search-kline-code">
+              {displayAssetCode(item.code)}
+            </span>
+            {isFund && <span className="search-fund-tag">基金</span>}
+            <span className="search-kline-price">
+              {formatPrice(item.price, isFund)}
+            </span>
             <span className={`search-kline-percent ${direction}`}>
               {formatPercent(item.percent)}
             </span>
@@ -228,24 +257,31 @@ export function SearchKlinePanel({
         </div>
 
         <div className="search-kline-controls">
+          {!isFund && (
+            <div className="segmented">
+              {periodOptions.map((option) => (
+                <button
+                  type="button"
+                  key={option.value}
+                  className={period === option.value ? "active" : ""}
+                  onClick={() => setPeriod(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="segmented">
-            {periodOptions.map((option) => (
+            {(isFund
+              ? rangeOptions.filter((option) =>
+                  fundRangeKeys.includes(option.value)
+                )
+              : rangeOptions
+            ).map((option) => (
               <button
                 type="button"
                 key={option.value}
-                className={period === option.value ? "active" : ""}
-                onClick={() => setPeriod(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-          <div className="segmented">
-            {rangeOptions.map((option) => (
-              <button
-                type="button"
-                key={option.value}
-                className={rangeKey === option.value ? "active" : ""}
+                className={effectiveRangeKey === option.value ? "active" : ""}
                 onClick={() => setRangeKey(option.value)}
               >
                 {option.label}
@@ -256,7 +292,14 @@ export function SearchKlinePanel({
       </div>
 
       <div className="search-kline-body">
-        {intradayMode ? (
+        {isFund ? (
+          <FundChart
+            code={item.code}
+            from={quick?.from ?? null}
+            to={quick?.to ?? null}
+            theme={theme}
+          />
+        ) : intradayMode ? (
           <IntradayChart
             code={item.code}
             mode={intradayMode as IntradayMode}

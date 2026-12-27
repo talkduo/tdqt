@@ -6,6 +6,11 @@ import {
   type ScreenFilters,
   type StockSnapshot,
 } from "./screener";
+import { isFundWatchCode } from "./funds";
+import {
+  screenFunds,
+  type FundScreenHooks,
+} from "./fundScreener";
 import {
   fetchKlines,
   fetchQuotesFast,
@@ -828,6 +833,100 @@ export const aiTools: ToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "screen_funds",
+      description:
+        "筛选公募基金（场外基金净值与区间收益排行），支持按基金类型、净值、近1周/1月/3月/6月/1年收益率范围过滤；指定 stableDays 时逐只读取最近 N 个交易日净值，计算区间累计收益、上涨天数比例和最大回撤，用于筛选“过去 N 个交易日/周稳定盈利”的基金，例如过去2周约10个交易日传 stableDays=10。",
+      parameters: {
+        type: "object",
+        properties: {
+          fundType: {
+            type: "string",
+            description:
+              "基金类型：股票型、混合型、债券型、指数型、QDII、FOF、全部；默认全部。仅在用户明确指定类型时填写",
+          },
+          keyword: { type: "string", description: "基金代码或名称关键字" },
+          navMin: { type: "number", description: "单位净值下限" },
+          navMax: { type: "number", description: "单位净值上限" },
+          dayPercentMin: { type: "number", description: "最新交易日涨跌幅下限（%）" },
+          dayPercentMax: { type: "number", description: "最新交易日涨跌幅上限（%）" },
+          return1wMin: { type: "number", description: "近1周收益率下限（%）" },
+          return1wMax: { type: "number", description: "近1周收益率上限（%）" },
+          return1mMin: { type: "number", description: "近1月收益率下限（%）" },
+          return1mMax: { type: "number", description: "近1月收益率上限（%）" },
+          return3mMin: { type: "number", description: "近3月收益率下限（%）" },
+          return3mMax: { type: "number", description: "近3月收益率上限（%）" },
+          return6mMin: { type: "number", description: "近6月收益率下限（%）" },
+          return6mMax: { type: "number", description: "近6月收益率上限（%）" },
+          return1yMin: { type: "number", description: "近1年收益率下限（%）" },
+          return1yMax: { type: "number", description: "近1年收益率上限（%）" },
+          stableDays: {
+            type: "integer",
+            description:
+              "稳定性分析交易日数；过去1周≈5、过去2周≈10、过去1个月≈20。传入后逐只分析近期每日净值",
+          },
+          stableReturnMin: {
+            type: "number",
+            description: "稳定性区间累计收益率下限（%），默认 0（盈利）",
+          },
+          stableReturnMax: {
+            type: "number",
+            description: "稳定性区间累计收益率上限（%）",
+          },
+          positiveRatioMin: {
+            type: "number",
+            description:
+              "区间上涨天数占比下限（0~1 小数，默认 0.7；也兼容百分数如 70）",
+          },
+          maxDrawdownMax: {
+            type: "number",
+            description: "区间最大回撤上限（%），默认 2",
+          },
+          sortBy: {
+            type: "string",
+            enum: [
+              "day",
+              "1w",
+              "1m",
+              "3m",
+              "6m",
+              "1y",
+              "stableReturn",
+              "maxDrawdown",
+              "nav",
+            ],
+            description: "排序字段；稳定性分析时默认按稳定性与区间收益排序",
+          },
+          sortOrder: { type: "string", enum: ["asc", "desc"], description: "排序方向，默认 desc" },
+          limit: { type: "integer", description: "返回数量，默认 50，最大 100" },
+          candidatePool: {
+            type: "integer",
+            description: "稳定性分析最多检查的候选基金数量，默认 120，最大 160",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_fund_quote",
+      description: "查询一只或多只公募基金的最新净值、日涨跌幅、累计净值和净值日期。",
+      parameters: {
+        type: "object",
+        required: ["codes"],
+        properties: {
+          codes: {
+            type: "array",
+            items: { type: "string" },
+            description: "基金代码数组，如 [\"000001\", \"OF000001\", \"510300\"]",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "get_stock_quote",
       description: "获取一只或多只股票的实时行情快照（最新价、涨跌幅、最高、最低、昨收）。",
       parameters: {
@@ -1170,7 +1269,7 @@ async function executeTool(
   name: string,
   args: Record<string, unknown>,
   chartCtx?: ChartRuntime,
-  toolHooks?: { match?: MatchExecutionHooks }
+  toolHooks?: { match?: MatchExecutionHooks; fund?: FundScreenHooks }
 ): Promise<ToolExecution> {
   if (name === "screen_stocks") {
     const result = await screenStocks(extractScreenArgs(args));
@@ -1184,6 +1283,87 @@ async function executeTool(
         items: result.items.map(compactSnapshot),
       },
       summary: `筛选命中 ${result.total} 只，返回 ${result.items.length} 只`,
+    };
+  }
+
+  if (name === "screen_funds") {
+    const result = await screenFunds(args, toolHooks?.fund);
+    const market = await getMarketStatus();
+    return {
+      result: {
+        dataDate: result.dataDate || market.latestTradingDate,
+        marketPhase: market.phase,
+        total: result.total,
+        candidatesChecked: result.candidatesChecked,
+        failedCount: result.failedCount,
+        truncated: result.truncated,
+        filters: result.filters,
+        items: result.items.map((item) => ({
+          fmtCode: `OF${item.code}`,
+          code: item.code,
+          name: item.name,
+          type: item.type,
+          category: item.category,
+          date: item.date,
+          nav: item.nav,
+          dayPercent: item.dayPercent,
+          return1w: item.return1w,
+          return1m: item.return1m,
+          return3m: item.return3m,
+          return6m: item.return6m,
+          return1y: item.return1y,
+          stableReturn:
+            item.tradingDays > 0 ? Number(item.periodReturn.toFixed(2)) : null,
+          positiveDays: item.positiveDays,
+          tradingDays: item.tradingDays,
+          maxDrawdown: Number(item.maxDrawdown.toFixed(2)),
+          note: item.note,
+        })),
+      },
+      summary:
+        `基金筛选命中 ${result.total} 只，返回 ${result.items.length} 只` +
+        (result.filters.stableDays ? `，逐只分析 ${result.candidatesChecked} 只净值` : ""),
+    };
+  }
+
+  if (name === "get_fund_quote") {
+    const rawCodes = Array.isArray(args.codes) ? args.codes : [];
+    const codes: string[] = [];
+
+    for (const raw of rawCodes.slice(0, 20)) {
+      const value = String(raw ?? "").trim().toUpperCase();
+      const normalized = /^\d{6}$/.test(value) ? `OF${value}` : value;
+
+      if (isFundWatchCode(normalized)) {
+        codes.push(normalized);
+      }
+    }
+
+    if (codes.length === 0) {
+      throw new StockInputError("codes 不能为空，请传入 6 位基金代码");
+    }
+
+    const quoteMap = await fetchQuotesFast(codes);
+    return {
+      result: {
+        items: codes.map((code) => {
+          const quote = quoteMap[code]?.quote ?? null;
+          return {
+            code,
+            name: quote?.name ?? code,
+            nav: quote?.now ?? null,
+            accumulatedNav: quote?.accumulatedNav ?? null,
+            navDate: quote?.navDate ?? quote?.timestamp ?? null,
+            dayPercent:
+              quote && quote.percent !== null && quote.percent !== undefined
+                ? quote.percent * 100
+                : null,
+            fundType: quote?.fundType ?? "",
+            error: quoteMap[code]?.error ?? null,
+          };
+        }),
+      },
+      summary: `获取 ${codes.length} 只基金最新净值`,
     };
   }
 
@@ -1381,6 +1561,66 @@ function collectToolItems(
     }
   }
 
+  if (toolName === "screen_funds" && Array.isArray(record.items)) {
+    store.clear();
+
+    for (const raw of record.items as Array<Record<string, unknown>>) {
+      const fundCode = String(raw.code ?? "").trim();
+      const code = fundCode ? `OF${fundCode}` : "";
+      const name = String(raw.name ?? code);
+      const stableReturn = numArg(raw.stableReturn);
+
+      if (!code) {
+        continue;
+      }
+
+      store.set(
+        code,
+        toAiItem({
+          code,
+          name,
+          market: "OF",
+          price: numArg(raw.nav) ?? null,
+          percent: numArg(raw.dayPercent) ?? null,
+          change60d:
+            stableReturn !== null && stableReturn !== undefined
+              ? stableReturn
+              : (numArg(raw.return1m) ?? null),
+          note: strArg(raw.note),
+        })
+      );
+    }
+  }
+
+  if (toolName === "get_fund_quote" && !sawMatchTool && Array.isArray(record.items)) {
+    for (const raw of record.items as Array<Record<string, unknown>>) {
+      const code = String(raw.code ?? "").trim();
+
+      if (!code || !isFundWatchCode(code)) {
+        continue;
+      }
+
+      const nav = numArg(raw.nav) ?? null;
+      const dayPercent = numArg(raw.dayPercent) ?? null;
+      const navDate = strArg(raw.navDate);
+
+      if (!store.has(code)) {
+        store.set(
+          code,
+          toAiItem({
+            code,
+            name: String(raw.name ?? code),
+            market: "OF",
+            price: nav,
+            percent: dayPercent,
+            change60d: null,
+            note: navDate ? `净值日期 ${navDate}` : undefined,
+          })
+        );
+      }
+    }
+  }
+
   if (toolName === "match_price_levels" && Array.isArray(record.matches)) {
     // 价格集合匹配结果作为最终列表，替换此前筛选出的候选列表
     store.clear();
@@ -1460,10 +1700,12 @@ function collectToolItems(
   }
 }
 
-const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票检索助手。你可以调用内置接口获取真实数据并给出结果。
+const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与基金检索助手。你可以调用内置接口获取真实数据并给出结果；系统已接入公募基金目录、基金净值与区间收益数据。
 可用工具：
 - screen_stocks：按条件筛选全市场 A 股最新交易日行情快照（最新价、当日涨跌幅、振幅、近60日涨跌幅[约2个月涨跌幅]、年初至今涨跌幅、成交量、成交额、换手率、市盈率、市净率、市值等）。
 - match_price_levels：先按条件筛选候选股，再逐只检查近 N 个月日K线（前复权）中是否出现指定价格集合，例如 {9.143, 9.168}。
+- screen_funds：筛选公募基金，支持基金类型、净值、近1周/1月/3月/6月/1年收益率范围，以及稳定盈利分析（stableDays 指定交易日数，逐只分析近期净值：区间累计收益、上涨天数比例、最大回撤）。
+- get_fund_quote：查询一只或多只基金最新净值、日涨跌幅、净值日期。
 - get_stock_quote：查询个股快照行情。
 - get_stock_klines：查询 K 线。
 
@@ -1473,9 +1715,16 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票检�
 3. 用户提到历史价格集合子集（如存在子集合 {9.143, 9.168}）时，调用 match_price_levels，把数值数组传给 levels，时间范围传给 months，默认 matchMode=all，并把涨跌幅等条件一起传入。
 4. 若候选过多可缩小条件；若严格匹配结果为 0，直接如实说明未找到匹配股票，不要反复放宽容差或重复调用同一工具；如确需放宽条件，最多再试 1 次并在回答中明确说明实际执行的容差、条件、数据时间和结果数量。
 5. 最终用中文简洁回答，列出匹配股票的代码、名称、最新价、涨跌幅和匹配说明；不要给出投资建议。
-6. 回答行情数据时必须写明数据对应的最新交易日，休市时不要使用“实时行情”等表述；涨跌幅、换手率等均为最新交易日数据。`;
+6. 回答行情数据时必须写明数据对应的最新交易日，休市时不要使用“实时行情”等表述；涨跌幅、换手率等均为最新交易日数据。
+7. 用户提到基金、净值、基民、ETF 联接等基金相关检索时，必须调用 screen_funds 或 get_fund_quote；不要声称没有基金数据接口或不能筛选基金。
+8. 基金稳定性/稳定盈利查询：将“过去 N 周”换算为交易日传入 stableDays（1周≈5、2周≈10、1个月≈20），默认 stableReturnMin=0、positiveRatioMin=0.7、maxDrawdownMax=2；用户有明确收益区间、回撤或上涨天数要求时按其调整。回答需说明稳定性的判定口径（区间累计收益、上涨天数比例、最大回撤）和净值截止日期。
+9. 基金区间收益、类型筛选使用 screen_funds 的 return1w/1m/3m/6m/1y 等参数；场外基金只有最新公布净值而非盘中实时估值，不要编造实时估值。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
+  if (/(?:基金|净值)/.test(userQuery)) {
+    return false;
+  }
+
   const mentionsToday = /(?:今日|今天|当天|当日)/.test(userQuery);
   const mentionsIntradayMetric =
     /(?:涨幅|涨跌幅|涨跌|换手率|换手|振幅|成交量|成交额|量比|最新价|现价|涨停|跌停|开盘|收盘)/.test(
@@ -1596,6 +1845,8 @@ export async function runAiSearch(
 
       if (toolName === "screen_stocks") {
         progress?.onStage?.("正在筛选全市场股票...");
+      } else if (toolName === "screen_funds") {
+        progress?.onStage?.("正在筛选基金并分析近期净值...");
       } else if (toolName === "match_price_levels") {
         progress?.onStage?.("正在筛选候选股票...");
       } else {
@@ -1632,9 +1883,24 @@ export async function runAiSearch(
             }
           : undefined;
 
+      const fundHooks: FundScreenHooks | undefined =
+        toolName === "screen_funds"
+          ? {
+              signal: progress?.signal,
+              onProgress: (checked, totalCount, matched) => {
+                if (checked === totalCount || checked % 10 === 0) {
+                  progress?.onStage?.(
+                    `正在分析基金近期净值 ${checked}/${totalCount}，已匹配 ${matched} 只`
+                  );
+                }
+              },
+            }
+          : undefined;
+
       try {
         const execution = await executeTool(toolName, args, undefined, {
           match: matchHooks,
+          fund: fundHooks,
         });
         toolOutput = execution.result;
         summary = execution.summary;

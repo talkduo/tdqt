@@ -2355,3 +2355,13 @@ body.resizing {
 .legend-muted {
   color: var(--muted);
 }
+
+
+.search-fund-tag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--muted);
+}

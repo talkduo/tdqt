@@ -9,6 +9,7 @@ import { closeDatabase, openDatabase, query } from "./db";
 import { runMigrations } from "./migrate";
 import { realtimeHub } from "./realtime";
 import { ensureFundDirectory } from "./funds";
+import { warmupFundRanking } from "./fundScreener";
 import { aiRoutes } from "./routes/ai";
 import { realtimeRoutes } from "./routes/realtime";
 import { alertsRoutes } from "./routes/alerts";
@@ -57,9 +58,11 @@ async function main(): Promise<void> {
   await app.register(alertsRoutes);
   await app.register(aiRoutes);
 
-  void ensureFundDirectory().catch(() => {
-    // 启动时基金目录拉取失败不阻塞行情服务，稍后检索时重试
-  });
+  void ensureFundDirectory()
+    .then(() => warmupFundRanking())
+    .catch(() => {
+      // 启动时基金目录/排行拉取失败不阻塞行情服务，稍后检索时重试
+    });
 
   realtimeHub.start();
 
