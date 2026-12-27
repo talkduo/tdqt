@@ -589,9 +589,7 @@ export function SearchPage({
       return;
     }
 
-    const current = taskRef.current;
-    const existingId = current && current.query === text ? current.id : undefined;
-    void startTask(text, existingId);
+    void startTask(text);
   }
 
   async function handleDeleteTask(id: string) {

@@ -1550,8 +1550,7 @@ function levelMatchToAiItem(
 function collectToolItems(
   toolName: string,
   result: unknown,
-  store: Map<string, AiSearchItem>,
-  sawMatchTool = false
+  store: Map<string, AiSearchItem>
 ): void {
   if (!result || typeof result !== "object") {
     return;
@@ -1559,11 +1558,7 @@ function collectToolItems(
 
   const record = result as Record<string, unknown>;
 
-  if (
-    toolName === "screen_stocks" &&
-    !sawMatchTool &&
-    Array.isArray(record.items)
-  ) {
+  if (toolName === "screen_stocks" && Array.isArray(record.items)) {
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const code = typeof raw.code === "string" ? raw.code : "";
 
@@ -1588,8 +1583,6 @@ function collectToolItems(
   }
 
   if (toolName === "screen_funds" && Array.isArray(record.items)) {
-    store.clear();
-
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const fundCode = String(raw.code ?? "").trim();
       const assetCode = strArg(raw.assetCode);
@@ -1627,7 +1620,7 @@ function collectToolItems(
     }
   }
 
-  if (toolName === "get_fund_quote" && !sawMatchTool && Array.isArray(record.items)) {
+  if (toolName === "get_fund_quote" && Array.isArray(record.items)) {
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const code = String(raw.code ?? "").trim();
 
@@ -1657,8 +1650,6 @@ function collectToolItems(
   }
 
   if (toolName === "match_price_levels" && Array.isArray(record.matches)) {
-    // 价格集合匹配结果作为最终列表，替换此前筛选出的候选列表
-    store.clear();
     const months = numArg(record.months) ?? 2;
 
     for (const raw of record.matches as Array<Record<string, unknown>>) {
@@ -1705,11 +1696,7 @@ function collectToolItems(
     }
   }
 
-  if (
-    toolName === "get_stock_quote" &&
-    !sawMatchTool &&
-    Array.isArray(record.items)
-  ) {
+  if (toolName === "get_stock_quote" && Array.isArray(record.items)) {
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const code = typeof raw.code === "string" ? raw.code : "";
       const quote = raw.quote as Record<string, unknown> | null | undefined;
@@ -1898,8 +1885,6 @@ export async function runAiSearch(
           ? {
               signal: progress?.signal,
               onStart: (candidateCount) => {
-                stockStore.clear();
-                emitItems("replace");
                 progress?.onStage?.(
                   `正在逐只检查 ${candidateCount} 只候选股票的历史 K 线...`
                 );
@@ -1943,7 +1928,7 @@ export async function runAiSearch(
         if (toolName === "match_price_levels") {
           matchCalled = true;
         }
-        collectToolItems(toolName, toolOutput, stockStore, matchCalled);
+        collectToolItems(toolName, toolOutput, stockStore);
         emitItems("replace");
       } catch (error) {
         if (progress?.signal?.aborted) {
