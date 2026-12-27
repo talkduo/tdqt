@@ -334,6 +334,10 @@ export default function App() {
   const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
   const [showOrderBook, setShowOrderBook] = useState(getInitialShowOrderBook);
+  const [sessionSplit, setSessionSplit] = useState(true);
+  const [showBreakData, setShowBreakData] = useState(true);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -922,6 +926,34 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (!viewMenuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        viewMenuRef.current &&
+        !viewMenuRef.current.contains(event.target as Node)
+      ) {
+        setViewMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setViewMenuOpen(false);
+      }
+    };
+
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [viewMenuOpen]);
+
   const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "";
@@ -1315,6 +1347,42 @@ export default function App() {
                 ))}
               </div>
 
+              <div className="view-menu-wrap" ref={viewMenuRef}>
+                <button
+                  type="button"
+                  className={`btn small${viewMenuOpen ? " primary" : ""}`}
+                  onClick={() => setViewMenuOpen((previous) => !previous)}
+                >
+                  视图
+                </button>
+                {viewMenuOpen && (
+                  <div className="view-menu" role="menu">
+                    <label className="view-menu-item">
+                      <input
+                        type="checkbox"
+                        checked={sessionSplit}
+                        onChange={(event) =>
+                          setSessionSplit(event.target.checked)
+                        }
+                      />
+                      <span>分隔</span>
+                    </label>
+                    {sessionSplit && (
+                      <label className="view-menu-item view-menu-sub">
+                        <input
+                          type="checkbox"
+                          checked={showBreakData}
+                          onChange={(event) =>
+                            setShowBreakData(event.target.checked)
+                          }
+                        />
+                        <span>显示休市时数据</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {selectedItem && (
                 <button
                   type="button"
@@ -1501,6 +1569,8 @@ export default function App() {
                     }
                     theme={theme}
                     liveQuote={liveQuote}
+                    sessionSplit={sessionSplit}
+                    showBreakData={showBreakData}
                   />
                 )
               ) : (

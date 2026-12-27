@@ -33,6 +33,8 @@ type Props = {
   mode: IntradayMode;
   theme: Theme;
   liveQuote: Quote | null;
+  sessionSplit?: boolean;
+  showBreakData?: boolean;
 };
 
 type LabelInfo = {
@@ -130,6 +132,7 @@ const palettes = {
     volumeDown: "rgba(15, 157, 112, 0.35)",
     price: "#2563eb",
     avg: "#f59e0b",
+    sessionLine: "rgba(15, 23, 42, 0.22)",
   },
   dark: {
     background: "#000000",
@@ -145,6 +148,7 @@ const palettes = {
     volumeDown: "rgba(38, 166, 154, 0.35)",
     price: "#60a5fa",
     avg: "#fbbf24",
+    sessionLine: "rgba(255, 255, 255, 0.38)",
   },
 } as const;
 
@@ -197,7 +201,14 @@ function buildChartPoints(
   }));
 }
 
-export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
+export function IntradayChart({
+  code,
+  mode,
+  theme,
+  liveQuote,
+  sessionSplit = true,
+  showBreakData = true,
+}: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const liveQuoteRef = useRef<Quote | null>(liveQuote);
@@ -209,7 +220,10 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   const baseLineOwnerRef = useRef<ISeriesApi<"Line"> | null>(null);
   const priceSegmentsRef = useRef<ISeriesApi<"Line">[]>([]);
   const avgSegmentsRef = useRef<ISeriesApi<"Line">[]>([]);
+  const priceBridgeRefs = useRef<ISeriesApi<"Line">[]>([]);
+  const avgBridgeRefs = useRef<ISeriesApi<"Line">[]>([]);
   const lastPriceSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const sessionSplitRef = useRef(sessionSplit);
   const viewKeyRef = useRef("");
   const pointsRef = useRef<ChartPoint[]>([]);
   const labelInfoRef = useRef(new Map<number, LabelInfo>());
@@ -224,7 +238,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     useState<SessionOverlayState>(emptySessionOverlay);
   const lastRealtimeBarCountRef = useRef(0);
   const fetchDays: 1 | 5 = mode === "minute" ? 1 : 5;
-  const viewKey = `${code}|${mode}`;
+  const viewKey = `${code}|${mode}|${sessionSplit ? "split" : "continuous"}`;
 
   const items = useMemo(
     () => filterItemsForMode(rawItems, mode),
@@ -242,6 +256,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     if (
       !chart ||
       modeRef.current !== "realtime" ||
+      !sessionSplitRef.current ||
       currentPoints.length === 0
     ) {
       setSessionOverlay((previous) =>
@@ -378,6 +393,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   );
   pointsRef.current = points;
   modeRef.current = mode;
+  sessionSplitRef.current = sessionSplit;
   liveQuoteRef.current = liveQuote;
 
   const quoteTimestamp = liveQuote?.timestamp ?? "";
@@ -692,6 +708,8 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     volumeRef.current = volumeSeries;
     priceSegmentsRef.current = [priceSeries];
     avgSegmentsRef.current = [avgSeries];
+    priceBridgeRefs.current = [];
+    avgBridgeRefs.current = [];
     lastPriceSeriesRef.current = priceSeries;
     baseLineRef.current = null;
     baseLineOwnerRef.current = null;
@@ -829,6 +847,8 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
       baseLineOwnerRef.current = null;
       priceSegmentsRef.current = [];
       avgSegmentsRef.current = [];
+      priceBridgeRefs.current = [];
+      avgBridgeRefs.current = [];
       lastPriceSeriesRef.current = null;
       setSessionOverlay(emptySessionOverlay);
     };
@@ -853,6 +873,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     points.forEach((point, index) => {
       if (
         mode === "realtime" &&
+        sessionSplit &&
         index > 0 &&
         point.chartTime - points[index - 1].chartTime > 120
       ) {
@@ -878,6 +899,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
     points.forEach((point, index) => {
       if (
         mode === "realtime" &&
+        sessionSplit &&
         previousChartTime !== null &&
         point.chartTime - previousChartTime > 120
       ) {
@@ -922,6 +944,12 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
         series.applyOptions({ priceFormat })
       );
       avgSegmentsRef.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+      priceBridgeRefs.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+      avgBridgeRefs.current.forEach((series) =>
         series.applyOptions({ priceFormat })
       );
     }
@@ -1016,6 +1044,87 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
       avgSegmentsRef.current[index]?.setData([]);
     }
 
+    const bridges: Array<{ from: ChartPoint; to: ChartPoint }> = [];
+
+    if (mode === "realtime" && sessionSplit && showBreakData) {
+      for (let index = 1; index < points.length; index += 1) {
+        if (points[index].chartTime - points[index - 1].chartTime > 120) {
+          bridges.push({ from: points[index - 1], to: points[index] });
+        }
+      }
+    }
+
+    const ensureBridgeSeries = (
+      list: ISeriesApi<"Line">[],
+      bridgeIndex: number
+    ) => {
+      while (list.length <= bridgeIndex) {
+        list.push(
+          chart.addSeries(
+            LineSeries,
+            {
+              color: palette.sessionLine,
+              lineWidth: 1,
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            },
+            0
+          )
+        );
+      }
+
+      return list[bridgeIndex];
+    };
+
+    bridges.forEach((bridge, bridgeIndex) => {
+      const bridgePriceSeries = ensureBridgeSeries(
+        priceBridgeRefs.current,
+        bridgeIndex
+      );
+      const bridgeAvgSeries = ensureBridgeSeries(
+        avgBridgeRefs.current,
+        bridgeIndex
+      );
+
+      if (points.length > 0) {
+        const lastPrice = points[points.length - 1].price;
+        const precision = lastPrice < 10 ? 3 : 2;
+        const priceFormat = {
+          type: "price" as const,
+          precision,
+          minMove: precision === 3 ? 0.001 : 0.01,
+        };
+        bridgePriceSeries.applyOptions({ priceFormat });
+        bridgeAvgSeries.applyOptions({ priceFormat });
+      }
+
+      bridgePriceSeries.setData([
+        { time: bridge.from.chartTime as Time, value: bridge.from.price },
+        { time: bridge.to.chartTime as Time, value: bridge.to.price },
+      ]);
+      bridgeAvgSeries.setData([
+        { time: bridge.from.chartTime as Time, value: bridge.from.avgPrice },
+        { time: bridge.to.chartTime as Time, value: bridge.to.avgPrice },
+      ]);
+    });
+
+    for (
+      let index = bridges.length;
+      index < priceBridgeRefs.current.length;
+      index += 1
+    ) {
+      priceBridgeRefs.current[index]?.setData([]);
+    }
+
+    for (
+      let index = bridges.length;
+      index < avgBridgeRefs.current.length;
+      index += 1
+    ) {
+      avgBridgeRefs.current[index]?.setData([]);
+    }
+
     lastPriceSeriesRef.current =
       priceSegmentsRef.current[Math.max(segments.length - 1, 0)] ?? null;
 
@@ -1033,6 +1142,12 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
         series.applyOptions({ priceFormat })
       );
       avgSegmentsRef.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+      priceBridgeRefs.current.forEach((series) =>
+        series.applyOptions({ priceFormat })
+      );
+      avgBridgeRefs.current.forEach((series) =>
         series.applyOptions({ priceFormat })
       );
     }
@@ -1090,7 +1205,16 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
 
     setHover(null);
     window.requestAnimationFrame(refreshSessionOverlay);
-  }, [points, theme, viewKey, prevClose, mode, refreshSessionOverlay]);
+  }, [
+    points,
+    theme,
+    viewKey,
+    prevClose,
+    mode,
+    sessionSplit,
+    showBreakData,
+    refreshSessionOverlay,
+  ]);
 
   useEffect(() => {
     const priceSeries = lastPriceSeriesRef.current ?? priceRef.current;
@@ -1198,6 +1322,7 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
         <div className="chart-canvas" ref={containerRef} />
 
         {mode === "realtime" &&
+          sessionSplit &&
           (sessionOverlay.lines.length > 0 ||
             sessionOverlay.segments.length > 0) && (
             <div className="intraday-session-overlay" aria-hidden="true">
