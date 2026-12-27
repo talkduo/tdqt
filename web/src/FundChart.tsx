@@ -74,6 +74,7 @@ export function FundChart({ code, from, to, theme }: Props) {
   const pointsRef = useRef<FundNavPoint[]>([]);
   const [items, setItems] = useState<FundNavPoint[]>([]);
   const [name, setName] = useState("");
+  const [kind, setKind] = useState<"nav" | "money" | "empty">("nav");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -92,6 +93,7 @@ export function FundChart({ code, from, to, theme }: Props) {
 
         setItems(result.items);
         setName(result.name);
+        setKind(result.kind ?? "nav");
       })
       .catch((fetchError) => {
         if (cancelled) {
@@ -278,7 +280,11 @@ export function FundChart({ code, from, to, theme }: Props) {
         )}
 
         {!loading && !error && items.length === 0 && (
-          <div className="chart-overlay">暂无净值数据</div>
+          <div className="chart-overlay">
+            {kind === "money"
+              ? "货币基金无单位净值走势（单位净值恒为 1.0000，可查看 7 日年化与万份收益）"
+              : "暂无净值数据"}
+          </div>
         )}
       </div>
     </div>

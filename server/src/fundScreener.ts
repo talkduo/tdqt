@@ -1,3 +1,4 @@
+import { akshareCall, akshareAvailable } from "./akshare";
 import { getFundDirectoryMap, fetchFundRecentNav } from "./funds";
 import { getMarketStatus } from "./screener";
 import { StockInputError, StockUpstreamError } from "./stocks";
@@ -19,6 +20,12 @@ export type FundRankingItem = {
   returnYtd: number | null;
   returnSince: number | null;
   inceptionDate: string;
+  assetCode?: string;
+  market?: "OF" | "SH" | "SZ";
+  exchangeTraded?: boolean;
+  money?: boolean;
+  sevenDayYield?: number | null;
+  tenThousandYield?: number | null;
 };
 
 export type FundScreenMatch = FundRankingItem & {
@@ -216,20 +223,177 @@ async function requestFundRanking(
   return { dataDate: parsed.dataDate, rawRows: parsed.rows };
 }
 
+type RawAkshareFund = {
+  code?: unknown;
+  name?: unknown;
+  type?: unknown;
+  date?: unknown;
+  nav?: unknown;
+  accumulatedNav?: unknown;
+  dayPercent?: unknown;
+  return1w?: unknown;
+  return1m?: unknown;
+  return3m?: unknown;
+  return6m?: unknown;
+  return1y?: unknown;
+  returnYtd?: unknown;
+  returnSince?: unknown;
+  inceptionDate?: unknown;
+  money?: unknown;
+  exchangeTraded?: unknown;
+  sevenDayYield?: unknown;
+  tenThousandYield?: unknown;
+};
+
+function mapAkshareItem(
+  raw: RawAkshareFund,
+  directory: Map<string, { name: string; type: string }>
+): FundRankingItem | null {
+  const code = String(raw.code ?? "").trim();
+
+  if (!/^\d{6}$/.test(code)) {
+    return null;
+  }
+
+  const name =
+    String(raw.name ?? "").trim() || directory.get(code)?.name || code;
+  const money = Boolean(raw.money);
+  const exchangeTraded = Boolean(raw.exchangeTraded);
+  const type =
+    String(raw.type ?? "").trim() ||
+    (money ? "货币型" : directory.get(code)?.type ?? "");
+  const nav = toNumber(raw.nav) ?? (money ? 1 : null);
+
+  if (nav === null || nav <= 0) {
+    return null;
+  }
+
+  const category = money ? "货币型" : categoryOf(name, type);
+  const market: "OF" | "SH" | "SZ" = exchangeTraded
+    ? code.startsWith("5")
+      ? "SH"
+      : "SZ"
+    : "OF";
+
+  return {
+    code,
+    name,
+    type,
+    category,
+    date: String(raw.date ?? ""),
+    nav,
+    accumulatedNav: toNumber(raw.accumulatedNav),
+    dayPercent: toNumber(raw.dayPercent),
+    return1w: toNumber(raw.return1w),
+    return1m: toNumber(raw.return1m),
+    return3m: toNumber(raw.return3m),
+    return6m: toNumber(raw.return6m),
+    return1y: toNumber(raw.return1y),
+    returnYtd: toNumber(raw.returnYtd),
+    returnSince: toNumber(raw.returnSince),
+    inceptionDate: String(raw.inceptionDate ?? ""),
+    assetCode: exchangeTraded ? `${market}${code}` : `OF${code}`,
+    market,
+    exchangeTraded,
+    money,
+    sevenDayYield: toNumber(raw.sevenDayYield),
+    tenThousandYield: toNumber(raw.tenThousandYield),
+  };
+}
+
 async function fetchRanking(ft: string): Promise<{
   dataDate: string;
   items: FundRankingItem[];
+  source: "akshare" | "eastmoney";
 }> {
-  const cached = rankingCache.get(ft);
+  const akCacheKey = "akshare:all";
+  const cachedAk = rankingCache.get(akCacheKey);
 
-  if (cached && Date.now() - cached.at < rankingTtlMs) {
-    return { dataDate: cached.dataDate, items: cached.items };
+  if (cachedAk && Date.now() - cachedAk.at < rankingTtlMs) {
+    return {
+      dataDate: cachedAk.dataDate,
+      items: cachedAk.items,
+      source: "akshare",
+    };
   }
 
-  const existing = rankingInflight.get(ft);
+  const akInflight = rankingInflight.get(akCacheKey);
 
-  if (existing) {
-    return { dataDate: (await existing)[0]?.date ?? "", items: await existing };
+  if (akInflight) {
+    const items = await akInflight;
+    const dataDate =
+      items.find((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date))?.date ?? "";
+    return { dataDate, items, source: "akshare" };
+  }
+
+  if (akshareAvailable()) {
+    const promise = (async () => {
+      const payload = await akshareCall<{
+        dataDate?: string;
+        items?: RawAkshareFund[];
+      }>("ranking", {}, 90000);
+      const rawItems = payload.items ?? [];
+
+      if (rawItems.length === 0) {
+        throw new StockUpstreamError("AkShare 基金排行数据为空");
+      }
+
+      const directory = await getFundDirectoryMap().catch(
+        () => new Map<string, { name: string; type: string }>()
+      );
+      const deduped = new Map<string, FundRankingItem>();
+
+      for (const raw of rawItems) {
+        const item = mapAkshareItem(raw, directory);
+
+        if (item && !deduped.has(item.code)) {
+          deduped.set(item.code, item);
+        }
+      }
+
+      const items = Array.from(deduped.values());
+
+      if (items.length === 0) {
+        throw new StockUpstreamError("AkShare 基金排行数据无法解析");
+      }
+
+      return items;
+    })();
+
+    rankingInflight.set(akCacheKey, promise);
+
+    try {
+      const items = await promise;
+      const dataDate =
+        items.find((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date))?.date ??
+        "";
+      rankingCache.set(akCacheKey, { at: Date.now(), dataDate, items });
+      return { dataDate, items, source: "akshare" };
+    } catch {
+      // AkShare 不可用时回退到东方财富直连接口
+    } finally {
+      rankingInflight.delete(akCacheKey);
+    }
+  }
+
+  const httpCacheKey = `http:${ft}`;
+  const cachedHttp = rankingCache.get(httpCacheKey);
+
+  if (cachedHttp && Date.now() - cachedHttp.at < rankingTtlMs) {
+    return {
+      dataDate: cachedHttp.dataDate,
+      items: cachedHttp.items,
+      source: "eastmoney",
+    };
+  }
+
+  const httpInflight = rankingInflight.get(httpCacheKey);
+
+  if (httpInflight) {
+    const items = await httpInflight;
+    const dataDate =
+      items.find((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date))?.date ?? "";
+    return { dataDate, items, source: "eastmoney" };
   }
 
   const promise = (async () => {
@@ -272,22 +436,26 @@ async function fetchRanking(ft: string): Promise<{
         returnYtd: toNumber(row[14]),
         returnSince: toNumber(row[15]),
         inceptionDate: String(row[16] ?? ""),
+        assetCode: `OF${code}`,
+        market: "OF",
+        exchangeTraded: false,
+        money: false,
       });
     }
 
     return items;
   })();
 
-  rankingInflight.set(ft, promise);
+  rankingInflight.set(httpCacheKey, promise);
 
   try {
     const items = await promise;
     const dataDate =
       items.find((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date))?.date ?? "";
-    rankingCache.set(ft, { at: Date.now(), dataDate, items });
-    return { dataDate, items };
+    rankingCache.set(httpCacheKey, { at: Date.now(), dataDate, items });
+    return { dataDate, items, source: "eastmoney" };
   } finally {
-    rankingInflight.delete(ft);
+    rankingInflight.delete(httpCacheKey);
   }
 }
 
@@ -430,6 +598,16 @@ export async function screenFunds(
   const ranking = await fetchRanking(typeInfo.ft);
   let candidates = ranking.items;
 
+  if (typeInfo.ft !== "all") {
+    const targetCategory = typeInfo.label;
+
+    candidates = candidates.filter((item) =>
+      typeInfo.ft === "hb"
+        ? item.money || item.category === "货币型" || /货币/.test(item.type)
+        : item.category === targetCategory
+    );
+  }
+
   if (typeInfo.ft === "all" && typeInfo.keyword) {
     const needle = typeInfo.keyword.toLowerCase();
     candidates = candidates.filter(
@@ -482,6 +660,7 @@ export async function screenFunds(
 
   const total = candidates.length;
   const filters: Record<string, unknown> = {
+    source: ranking.source,
     fundType: typeInfo.label,
     stableDays: stableDays || undefined,
     stableReturnMin: stableDays ? stableReturnMin : undefined,
@@ -535,7 +714,9 @@ export async function screenFunds(
       tradingDays: 0,
       maxDrawdown: 0,
       worstDay: 0,
-      note: `单位净值 ${item.nav.toFixed(4)}，近1月 ${item.return1m ?? "--"}%，近1年 ${item.return1y ?? "--"}%`,
+      note: item.money
+        ? `货币基金，7日年化 ${item.sevenDayYield ?? "--"}%，万份收益 ${item.tenThousandYield ?? "--"}，近1月 ${item.return1m ?? "--"}%，净值日期 ${item.date}`
+        : `${item.exchangeTraded ? "场内基金，" : ""}单位净值 ${item.nav.toFixed(4)}，近1月 ${item.return1m ?? "--"}%，近1年 ${item.return1y ?? "--"}%，净值日期 ${item.date}`,
     }));
 
     return {
@@ -549,7 +730,49 @@ export async function screenFunds(
     };
   }
 
-  const pool = pickCandidatePool(candidates, candidatePool, typeInfo.ft === "all");
+  if (typeInfo.ft === "hb") {
+    const moneyMatches: FundScreenMatch[] = [];
+
+    for (const item of candidates) {
+      const sevenDayYield = item.sevenDayYield ?? item.return1y ?? 0;
+      const estimatedReturn = (sevenDayYield / 100) * (stableDays / 250) * 100;
+
+      if (
+        estimatedReturn < stableReturnMin - 1e-9 ||
+        (stableReturnMax !== undefined && estimatedReturn > stableReturnMax + 1e-9)
+      ) {
+        continue;
+      }
+
+      moneyMatches.push({
+        ...item,
+        latestDate: item.date,
+        periodReturn: estimatedReturn,
+        positiveDays: stableDays,
+        tradingDays: stableDays,
+        maxDrawdown: 0,
+        worstDay: 0,
+        note:
+          `货币基金按7日年化 ${sevenDayYield.toFixed(2)}% 估算，近${stableDays}个交易日估算收益` +
+          `${estimatedReturn >= 0 ? "+" : ""}${estimatedReturn.toFixed(2)}%，万份收益 ${item.tenThousandYield ?? "--"}，净值日期 ${item.date}`,
+      });
+    }
+
+    moneyMatches.sort((left, right) => right.periodReturn - left.periodReturn);
+    const items = moneyMatches.slice(0, limit);
+    return {
+      dataDate: ranking.dataDate,
+      total,
+      candidatesChecked: candidates.length,
+      failedCount: 0,
+      truncated: total > items.length,
+      items,
+      filters,
+    };
+  }
+
+  const stableCandidates = candidates.filter((item) => !item.money);
+  const pool = pickCandidatePool(stableCandidates, candidatePool, typeInfo.ft === "all");
   let checked = 0;
   let failed = 0;
   let matched = 0;
@@ -655,7 +878,7 @@ export async function screenFunds(
     total,
     candidatesChecked: checked,
     failedCount: failed,
-    truncated: pool.length < total,
+    truncated: pool.length < stableCandidates.length,
     items,
     filters,
   };

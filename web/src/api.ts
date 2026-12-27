@@ -37,6 +37,9 @@ export type Quote = {
   unitNav?: number;
   accumulatedNav?: number;
   navDate?: string;
+  moneyFund?: boolean;
+  sevenDayYield?: number;
+  tenThousandYield?: number;
 };
 
 export type FundSearchItem = {
@@ -59,6 +62,7 @@ export type FundNavHistory = {
   code: string;
   fundCode: string;
   name: string;
+  kind?: "nav" | "money" | "empty";
   items: FundNavPoint[];
 };
 

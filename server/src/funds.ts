@@ -1,3 +1,4 @@
+import { akshareCall } from "./akshare";
 import { getRawDatabase, query } from "./db";
 import {
   StockInputError,
@@ -32,13 +33,14 @@ export type FundNavHistory = {
   code: string;
   fundCode: string;
   name: string;
+  kind?: "nav" | "money" | "empty";
   items: FundNavPoint[];
 };
 
 const directorySourceUrl =
   "https://LST-Serendipity.github.io/fund-data-api/funds_simple.json";
 const directoryFallbackUrl = "https://fund.eastmoney.com/js/fundcode_search.js";
-const directoryMetaKey = "fund_directory_updated_at";
+const directoryMetaKey = "fund_directory_v2_updated_at";
 const directoryTtlMs = 24 * 60 * 60 * 1000;
 const quoteCacheTtlMs = 60 * 1000;
 const navCacheTtlMs = 30 * 60 * 1000;
@@ -119,6 +121,26 @@ function toSearchItem(row: FundDirectoryItem): FundSearchItem {
 
 async function fetchDirectoryUpstream(): Promise<FundDirectoryItem[]> {
   let lastError: unknown = null;
+
+  try {
+    const result = await akshareCall<{
+      items?: Array<{ code?: unknown; name?: unknown; type?: unknown; pinyin?: unknown }>;
+    }>("directory", {}, 60000);
+    const list = (result.items ?? [])
+      .map((entry) => ({
+        code: String(entry.code ?? "").trim(),
+        name: String(entry.name ?? "").trim(),
+        type: String(entry.type ?? "").trim(),
+        pinyin: String(entry.pinyin ?? "").trim().toUpperCase(),
+      }))
+      .filter((entry) => /^\d{6}$/.test(entry.code) && entry.name);
+
+    if (list.length > 10000) {
+      return list;
+    }
+  } catch (error) {
+    lastError = error;
+  }
 
   try {
     const response = await fetch(directorySourceUrl, {
@@ -638,6 +660,7 @@ export async function fetchFundQuote(watchCode: string): Promise<Quote> {
 
   const meta = await getFundMeta(fundCode).catch(() => null);
   const name = meta?.name || `基金${fundCode}`;
+  const fundType = meta?.type ?? "";
   let latest: {
     date: string;
     nav: number;
@@ -645,11 +668,94 @@ export async function fetchFundQuote(watchCode: string): Promise<Quote> {
     changePercent: number | null;
     previousNav: number | null;
   } | null = null;
+  let moneyQuote: {
+    sevenDayYield: number | null;
+    tenThousandYield: number | null;
+  } | null = null;
+
+  const isMoneyByMeta = /货币/.test(fundType) || /货币/.test(name);
 
   try {
-    latest = await fetchLatestFundNavFromLsjz(fundCode);
+    const lsjzLatest = await fetchLatestFundNavFromLsjz(fundCode);
+
+    if (isMoneyByMeta) {
+      moneyQuote = {
+        sevenDayYield: lsjzLatest.accumulatedNav ?? null,
+        tenThousandYield: lsjzLatest.nav ?? null,
+      };
+      latest = {
+        date: lsjzLatest.date,
+        nav: 1,
+        accumulatedNav: null,
+        changePercent: null,
+        previousNav: 1,
+      };
+    } else {
+      latest = {
+        date: lsjzLatest.date,
+        nav: lsjzLatest.nav,
+        accumulatedNav: lsjzLatest.accumulatedNav,
+        changePercent: lsjzLatest.changePercent,
+        previousNav: lsjzLatest.previousNav,
+      };
+    }
   } catch {
     latest = null;
+  }
+
+  if (!latest) {
+    try {
+      const result = await akshareCall<{
+        quotes?: Record<
+          string,
+          {
+            name?: string;
+            date?: string;
+            nav?: number | null;
+            accumulatedNav?: number | null;
+            prevNav?: number | null;
+            dayPercent?: number | null;
+            money?: boolean;
+            sevenDayYield?: number | null;
+            tenThousandYield?: number | null;
+          }
+        >;
+      }>(
+        "quotes",
+        {
+          codes: [fundCode],
+          moneyCodes: isMoneyByMeta ? [fundCode] : [],
+        },
+        60000
+      );
+      const akQuote = result.quotes?.[fundCode];
+
+      if (akQuote && Number.isFinite(akQuote.nav) && (akQuote.nav ?? 0) > 0) {
+        if (akQuote.money) {
+          moneyQuote = {
+            sevenDayYield: akQuote.sevenDayYield ?? null,
+            tenThousandYield: akQuote.tenThousandYield ?? null,
+          };
+          latest = {
+            date: akQuote.date ?? "",
+            nav: 1,
+            accumulatedNav: null,
+            changePercent: null,
+            previousNav: 1,
+          };
+        } else {
+          latest = {
+            date: akQuote.date ?? "",
+            nav: Number(akQuote.nav),
+            accumulatedNav: akQuote.accumulatedNav ?? null,
+            changePercent: akQuote.dayPercent ?? null,
+            previousNav: akQuote.prevNav ?? null,
+          };
+        }
+      }
+    } catch {
+      latest = null;
+    }
   }
 
   if (!latest) {
@@ -685,26 +791,31 @@ export async function fetchFundQuote(watchCode: string): Promise<Quote> {
         : 0;
   const change = latest.nav - previousNav;
 
+  const isMoney =
+    Boolean(moneyQuote) || /货币/.test(fundType) || /货币/.test(name);
   const quote: Quote = {
     code: normalized,
     name,
     now: latest.nav,
     low: Math.min(latest.nav, previousNav),
     high: Math.max(latest.nav, previousNav),
-    percent,
+    percent: isMoney ? 0 : percent,
     yesterday: previousNav,
-    source: "fund-eastmoney",
+    source: moneyQuote ? "eastmoney-money" : "eastmoney-fund",
     open: latest.nav,
-    change,
+    change: isMoney ? 0 : change,
     timestamp: latest.date,
-    board: "场外基金",
+    board: isMoney ? "货币基金" : "场外基金",
     currency: "CNY",
     assetType: "fund",
     fundCode,
-    fundType: meta?.type ?? "",
+    fundType,
     unitNav: latest.nav,
     accumulatedNav: latest.accumulatedNav ?? undefined,
     navDate: latest.date,
+    moneyFund: isMoney,
+    sevenDayYield: moneyQuote?.sevenDayYield ?? undefined,
+    tenThousandYield: moneyQuote?.tenThousandYield ?? undefined,
   };
 
   fundQuoteCache.set(fundCode, { at: Date.now(), quote });
@@ -736,25 +847,78 @@ export async function fetchFundNavHistory(
 ): Promise<FundNavHistory> {
   const fundCode = normalizeFundCode(code);
   const watchCode = `OF${fundCode}`;
+  const meta = await getFundMeta(fundCode).catch(() => null);
+  let name = meta?.name || "";
+  const isMoney = /货币/.test(meta?.type ?? "") || /货币/.test(name);
+
+  if (isMoney) {
+    return {
+      code: watchCode,
+      fundCode,
+      name: name || `基金${fundCode}`,
+      kind: "money",
+      items: [],
+    };
+  }
+
   const cached = fundNavCache.get(fundCode);
-  let name = "";
   let items: FundNavPoint[];
+  let kind: FundNavHistory["kind"] = "nav";
 
   if (cached && Date.now() - cached.at < navCacheTtlMs) {
-    name = cached.name;
+    name = cached.name || name;
     items = cached.items;
   } else {
-    const file = await fetchFundNavFile(fundCode);
-    name = file.name;
-    items = file.items;
+    let akItems: FundNavPoint[] = [];
+    let akKind: FundNavHistory["kind"] = "nav";
 
-    if (name) {
+    try {
+      const result = await akshareCall<{
+        kind?: "nav" | "money" | "empty";
+        items?: FundNavPoint[];
+      }>("nav", { code: fundCode, money: false }, 30000);
+
+      if (result.kind) {
+        akKind = result.kind;
+      }
+
+      if (Array.isArray(result.items)) {
+        akItems = result.items
+          .map((point) => ({
+            date: String(point.date ?? ""),
+            nav: Number(point.nav),
+            accumulatedNav:
+              point.accumulatedNav === null || point.accumulatedNav === undefined
+                ? null
+                : Number(point.accumulatedNav),
+            changePercent:
+              point.changePercent === null || point.changePercent === undefined
+                ? null
+                : Number(point.changePercent),
+          }))
+          .filter((point) => Boolean(point.date) && Number.isFinite(point.nav) && point.nav > 0);
+      }
+    } catch {
+      akItems = [];
+    }
+
+    if (akItems.length > 0) {
+      items = akItems;
+      kind = akKind;
       fundNavCache.set(fundCode, { at: Date.now(), name, items });
+    } else {
+      const file = await fetchFundNavFile(fundCode);
+      name = name || file.name;
+      items = file.items;
+      kind = file.items.length > 0 ? "nav" : "empty";
+
+      if (name) {
+        fundNavCache.set(fundCode, { at: Date.now(), name, items });
+      }
     }
   }
 
   if (!name) {
-    const meta = await getFundMeta(fundCode).catch(() => null);
     name = meta?.name || `基金${fundCode}`;
   }
 
@@ -770,5 +934,5 @@ export async function fetchFundNavHistory(
     return true;
   });
 
-  return { code: watchCode, fundCode, name, items: filtered };
+  return { code: watchCode, fundCode, name, kind, items: filtered };
 }

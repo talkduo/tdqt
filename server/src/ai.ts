@@ -1299,11 +1299,15 @@ async function executeTool(
         truncated: result.truncated,
         filters: result.filters,
         items: result.items.map((item) => ({
-          fmtCode: `OF${item.code}`,
+          fmtCode: item.assetCode ?? `OF${item.code}`,
           code: item.code,
+          assetCode: item.assetCode ?? `OF${item.code}`,
+          market: item.market ?? "OF",
           name: item.name,
           type: item.type,
           category: item.category,
+          exchangeTraded: Boolean(item.exchangeTraded),
+          money: Boolean(item.money),
           date: item.date,
           nav: item.nav,
           dayPercent: item.dayPercent,
@@ -1312,6 +1316,8 @@ async function executeTool(
           return3m: item.return3m,
           return6m: item.return6m,
           return1y: item.return1y,
+          sevenDayYield: item.sevenDayYield ?? null,
+          tenThousandYield: item.tenThousandYield ?? null,
           stableReturn:
             item.tradingDays > 0 ? Number(item.periodReturn.toFixed(2)) : null,
           positiveDays: item.positiveDays,
@@ -1355,10 +1361,16 @@ async function executeTool(
             accumulatedNav: quote?.accumulatedNav ?? null,
             navDate: quote?.navDate ?? quote?.timestamp ?? null,
             dayPercent:
-              quote && quote.percent !== null && quote.percent !== undefined
+              quote &&
+              !quote.moneyFund &&
+              quote.percent !== null &&
+              quote.percent !== undefined
                 ? quote.percent * 100
                 : null,
             fundType: quote?.fundType ?? "",
+            moneyFund: Boolean(quote?.moneyFund),
+            sevenDayYield: quote?.sevenDayYield ?? null,
+            tenThousandYield: quote?.tenThousandYield ?? null,
             error: quoteMap[code]?.error ?? null,
           };
         }),
@@ -1566,9 +1578,18 @@ function collectToolItems(
 
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const fundCode = String(raw.code ?? "").trim();
-      const code = fundCode ? `OF${fundCode}` : "";
+      const assetCode = strArg(raw.assetCode);
+      const code = assetCode || (fundCode ? `OF${fundCode}` : "");
       const name = String(raw.name ?? code);
       const stableReturn = numArg(raw.stableReturn);
+      const marketRaw = strArg(raw.market);
+      const market = code.startsWith("OF")
+        ? "OF"
+        : marketRaw === "SH" || marketRaw === "SZ"
+          ? marketRaw
+          : code.startsWith("SH")
+            ? "SH"
+            : "SZ";
 
       if (!code) {
         continue;
@@ -1579,7 +1600,7 @@ function collectToolItems(
         toAiItem({
           code,
           name,
-          market: "OF",
+          market,
           price: numArg(raw.nav) ?? null,
           percent: numArg(raw.dayPercent) ?? null,
           change60d:
@@ -1700,7 +1721,7 @@ function collectToolItems(
   }
 }
 
-const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与基金检索助手。你可以调用内置接口获取真实数据并给出结果；系统已接入公募基金目录、基金净值与区间收益数据。
+const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与基金检索助手。你可以调用内置接口获取真实数据并给出结果；基金数据通过 AkShare 接入，覆盖全市场公募基金目录（约 3.1 万只，含股票型/混合型/债券型/指数型/QDII/FOF/货币型及场内 ETF/LOF）、开放式基金与货币基金排行、最新净值和完整历史净值。
 可用工具：
 - screen_stocks：按条件筛选全市场 A 股最新交易日行情快照（最新价、当日涨跌幅、振幅、近60日涨跌幅[约2个月涨跌幅]、年初至今涨跌幅、成交量、成交额、换手率、市盈率、市净率、市值等）。
 - match_price_levels：先按条件筛选候选股，再逐只检查近 N 个月日K线（前复权）中是否出现指定价格集合，例如 {9.143, 9.168}。
@@ -1718,7 +1739,8 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 6. 回答行情数据时必须写明数据对应的最新交易日，休市时不要使用“实时行情”等表述；涨跌幅、换手率等均为最新交易日数据。
 7. 用户提到基金、净值、基民、ETF 联接等基金相关检索时，必须调用 screen_funds 或 get_fund_quote；不要声称没有基金数据接口或不能筛选基金。
 8. 基金稳定性/稳定盈利查询：将“过去 N 周”换算为交易日传入 stableDays（1周≈5、2周≈10、1个月≈20），默认 stableReturnMin=0、positiveRatioMin=0.7、maxDrawdownMax=2；用户有明确收益区间、回撤或上涨天数要求时按其调整。回答需说明稳定性的判定口径（区间累计收益、上涨天数比例、最大回撤）和净值截止日期。
-9. 基金区间收益、类型筛选使用 screen_funds 的 return1w/1m/3m/6m/1y 等参数；场外基金只有最新公布净值而非盘中实时估值，不要编造实时估值。`;
+9. 基金区间收益、类型筛选使用 screen_funds 的 return1w/1m/3m/6m/1y 等参数；场外基金只有最新公布净值而非盘中实时估值，不要编造实时估值。
+10. 货币基金没有单位净值走势，展示 7 日年化收益率与万份收益；场内 ETF/LOF 以 SH/SZ 代码展示并沿用股票实时行情。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
   if (/(?:基金|净值)/.test(userQuery)) {

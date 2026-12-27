@@ -196,6 +196,33 @@ function buildQuoteStats(
   }
 
   if (isFundCode(code)) {
+    if (quote.moneyFund) {
+      return [
+        {
+          label: "7日年化",
+          value:
+            quote.sevenDayYield !== null && quote.sevenDayYield !== undefined
+              ? `${quote.sevenDayYield.toFixed(3)}%`
+              : "--",
+        },
+        {
+          label: "万份收益",
+          value:
+            quote.tenThousandYield !== null &&
+            quote.tenThousandYield !== undefined
+              ? formatFundNav(quote.tenThousandYield)
+              : "--",
+        },
+        { label: "单位净值", value: formatFundNav(quote.now) },
+        {
+          label: "净值日期",
+          value: quote.navDate || quote.timestamp || "--",
+        },
+        { label: "基金类型", value: quote.fundType || "货币型" },
+        { label: "数据来源", value: "AkShare 基金数据" },
+      ];
+    }
+
     return [
       { label: "单位净值", value: formatFundNav(quote.now) },
       {
@@ -212,7 +239,7 @@ function buildQuoteStats(
         value: formatFundNav(quote.accumulatedNav),
       },
       { label: "基金类型", value: quote.fundType || "--" },
-      { label: "数据来源", value: "场外基金净值" },
+      { label: "数据来源", value: "AkShare 基金数据" },
     ];
   }
 

@@ -44,6 +44,9 @@ export type Quote = {
   unitNav?: number;
   accumulatedNav?: number;
   navDate?: string;
+  moneyFund?: boolean;
+  sevenDayYield?: number;
+  tenThousandYield?: number;
 };
 
 export type KlineRow = {

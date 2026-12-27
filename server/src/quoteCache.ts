@@ -45,6 +45,9 @@ const detailKeys = [
   "unitNav",
   "accumulatedNav",
   "navDate",
+  "moneyFund",
+  "sevenDayYield",
+  "tenThousandYield",
 ] as const;
 
 function serializeDetail(quote: Quote): string | null {
