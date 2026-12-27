@@ -413,6 +413,7 @@ export default function App() {
     y: number;
   } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatCollapsed, setChatCollapsed] = useState(false);
   const [items, setItems] = useState<WatchItem[]>([]);
   const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
@@ -1237,7 +1238,11 @@ export default function App() {
         className={`layout${view === "market" ? "" : " page-hidden"}`}
         style={{
           gridTemplateColumns: `${leftCollapsed ? "48px" : `${leftWidth}px`} minmax(0, 1fr)${
-            chatOpen && selectedItem ? " 360px" : ""
+            chatOpen && selectedItem
+              ? chatCollapsed
+                ? " 36px"
+                : " 360px"
+              : ""
           }`,
         }}
       >
@@ -1780,7 +1785,11 @@ export default function App() {
                 to: rangeKey === "ALL" ? "" : currentRange.to,
                 isFund: isFundSelected,
               }}
-              onClose={() => setChatOpen(false)}
+              onClose={() => {
+                setChatOpen(false);
+                setChatCollapsed(false);
+              }}
+              onCollapsedChange={setChatCollapsed}
             />
           </aside>
         )}
@@ -1796,6 +1805,7 @@ export default function App() {
             type="button"
             onClick={() => {
               setChartMenu(null);
+              setChatCollapsed(false);
               setChatOpen(true);
             }}
           >

@@ -1578,6 +1578,7 @@ body.resizing {
 }
 
 .chart-chat.collapsed {
+  width: 100%;
   align-items: center;
   padding-top: 8px;
 }

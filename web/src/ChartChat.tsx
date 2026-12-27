@@ -5,7 +5,6 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
 } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
@@ -34,6 +33,7 @@ type Message = ChatSessionMessage & {
 type ChartChatProps = {
   context: ChartChatContext;
   onClose: () => void;
+  onCollapsedChange?: (collapsed: boolean) => void;
 };
 
 const periodLabels: Record<"day" | "week" | "month", string> = {
@@ -53,19 +53,6 @@ const fundSuggestions = [
   "当前区间基金的关键支撑位和压力位在哪里？",
   "对比当前基金和自选列表中其他基金近20日表现",
 ];
-
-function getStoredWidth(): number {
-  try {
-    const saved = Number(window.localStorage.getItem("tdqt.chatWidth"));
-    if (Number.isFinite(saved) && saved >= 320 && saved <= 760) {
-      return saved;
-    }
-  } catch {
-    // 忽略本地存储不可用的情况
-  }
-
-  return 390;
-}
 
 function renderMarkdown(content: string): string {
   const rendered = marked.parse(content, {
@@ -88,13 +75,12 @@ function MarkdownContent({ content }: { content: string }) {
   );
 }
 
-export function ChartChat({ context, onClose }: ChartChatProps) {
+export function ChartChat({ context, onClose, onCollapsedChange }: ChartChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [localLoading, setLocalLoading] = useState(false);
   const [serverPending, setServerPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [width, setWidth] = useState(getStoredWidth);
   const [collapsed, setCollapsed] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const contextKey = `${context.code}|${context.period}|${context.from}|${context.to}`;
@@ -173,44 +159,12 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
   }, [serverPending, localLoading, contextKey]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem("tdqt.chatWidth", String(width));
-    } catch {
-      // 忽略本地存储不可用的情况
-    }
-  }, [width]);
-
-  useEffect(() => {
     const body = bodyRef.current;
 
     if (body) {
       body.scrollTop = body.scrollHeight;
     }
   }, [messages, loading]);
-
-  function handleResizeStart(event: ReactMouseEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = width;
-
-    const handleMove = (moveEvent: MouseEvent) => {
-      const next = Math.min(
-        760,
-        Math.max(320, startWidth + (startX - moveEvent.clientX))
-      );
-      setWidth(next);
-    };
-
-    const handleUp = () => {
-      document.removeEventListener("mousemove", handleMove);
-      document.removeEventListener("mouseup", handleUp);
-      document.body.classList.remove("resizing");
-    };
-
-    document.body.classList.add("resizing");
-    document.addEventListener("mousemove", handleMove);
-    document.addEventListener("mouseup", handleUp);
-  }
 
   async function send(text: string) {
     const question = text.trim();
@@ -321,14 +275,19 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
     }
   }
 
+  const updateCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    onCollapsedChange?.(next);
+  };
+
   if (collapsed) {
     return (
-      <aside className="chart-chat collapsed" style={{ width: 36 }}>
+      <aside className="chart-chat collapsed">
         <button
           type="button"
           className="chat-expand-vertical"
           title="展开 AI 分析"
-          onClick={() => setCollapsed(false)}
+          onClick={() => updateCollapsed(false)}
         >
           AI 分析
         </button>
@@ -337,14 +296,7 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
   }
 
   return (
-    <aside className="chart-chat" style={{ width }}>
-      <div
-        className="chat-resize-handle"
-        role="separator"
-        aria-orientation="vertical"
-        title="拖动调整宽度"
-        onMouseDown={handleResizeStart}
-      />
+    <aside className="chart-chat">
       <div className="chat-head">
         <div>
           <h3>AI 图表分析</h3>
@@ -374,7 +326,7 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
           <button
             type="button"
             className="text-btn"
-            onClick={() => setCollapsed(true)}
+            onClick={() => updateCollapsed(true)}
           >
             收起
           </button>
