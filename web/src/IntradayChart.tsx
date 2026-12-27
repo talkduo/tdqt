@@ -663,7 +663,7 @@ export function IntradayChart({
     const priceSeries = chart.addSeries(LineSeries, {
       color: palette.price,
       lineWidth: 1,
-      priceLineVisible: true,
+      priceLineVisible: false,
       lastValueVisible: true,
       priceLineStyle: LineStyle.Dashed,
       priceLineColor: palette.price,
@@ -1005,7 +1005,7 @@ export function IntradayChart({
           : palette.down;
 
       priceSegmentSeries.applyOptions({
-        priceLineVisible: isLastSegment,
+        priceLineVisible: false,
         lastValueVisible: isLastSegment,
         priceLineColor: segmentPriceLineColor,
       });

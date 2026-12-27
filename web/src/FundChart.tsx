@@ -168,7 +168,7 @@ export function FundChart({ code, from, to, theme }: Props) {
     const series = chart.addSeries(LineSeries, {
       color: palette.line,
       lineWidth: 2,
-      priceLineVisible: true,
+      priceLineVisible: false,
       lastValueVisible: true,
       crosshairMarkerVisible: true,
       priceFormat: { type: "price", precision: 4, minMove: 0.0001 },

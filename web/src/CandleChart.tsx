@@ -448,7 +448,7 @@ export function CandleChart({
       wickUpColor: palette.up,
       wickDownColor: palette.down,
       borderVisible: false,
-      priceLineVisible: true,
+      priceLineVisible: false,
       lastValueVisible: true,
       priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
@@ -705,13 +705,13 @@ export function CandleChart({
         priceFormat,
         priceLineColor,
         lastValueVisible: !realtime,
-        priceLineVisible: !realtime,
+        priceLineVisible: false,
       });
       lineSeries.applyOptions({
         priceFormat,
         priceLineColor,
         lastValueVisible: realtime,
-        priceLineVisible: realtime,
+        priceLineVisible: false,
       });
       maSeries.forEach((series) => series.applyOptions({ priceFormat }));
     }
