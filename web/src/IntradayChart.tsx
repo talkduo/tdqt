@@ -200,6 +200,8 @@ function buildChartPoints(
 export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const liveQuoteRef = useRef<Quote | null>(liveQuote);
+  const latestQuoteDateRef = useRef("");
   const priceRef = useRef<ISeriesApi<"Line"> | null>(null);
   const avgRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -376,12 +378,14 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
   );
   pointsRef.current = points;
   modeRef.current = mode;
+  liveQuoteRef.current = liveQuote;
 
   const quoteTimestamp = liveQuote?.timestamp ?? "";
   const quoteMatch = quoteTimestamp.match(
     /(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2}):(\d{2})/
   );
   const latestQuoteDate = quoteMatch ? quoteMatch[1] : "";
+  latestQuoteDateRef.current = latestQuoteDate;
   const latestQuoteSeconds = quoteMatch ? quoteMatch[4] : "00";
   const lastPointDate = points.at(-1)?.date ?? "";
   const latestSeconds =
@@ -710,6 +714,92 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
 
     chart.subscribeCrosshairMove(handleCrosshairMove);
 
+    // 鼠标悬浮只根据 X 轴吸附到最近的分时数据点，横向线跟随该点价格/折线
+    const handlePointerMove = (event: MouseEvent) => {
+      const currentPoints = pointsRef.current;
+
+      if (currentPoints.length === 0) {
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const timeScale = chart.timeScale();
+
+      if (
+        x < 0 ||
+        x > timeScale.width() ||
+        y < 0 ||
+        y > rect.height
+      ) {
+        chart.clearCrosshairPosition();
+        setHover(null);
+        return;
+      }
+
+      let nearestIndex = -1;
+      let nearestDistance = Number.POSITIVE_INFINITY;
+
+      currentPoints.forEach((point, index) => {
+        const coord = timeScale.timeToCoordinate(point.chartTime as Time);
+
+        if (coord === null || !Number.isFinite(coord)) {
+          return;
+        }
+
+        const distance = Math.abs(coord - x);
+
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearestIndex = index;
+        }
+      });
+
+      if (nearestIndex < 0) {
+        chart.clearCrosshairPosition();
+        setHover(null);
+        return;
+      }
+
+      const point = currentPoints[nearestIndex];
+      const quote = liveQuoteRef.current;
+      const currentMode = modeRef.current;
+      let price = point.price;
+
+      if (nearestIndex === currentPoints.length - 1 && quote && currentMode !== "yesterday") {
+        const quoteDate = latestQuoteDateRef.current;
+        const quoteAllowed =
+          !quoteDate ||
+          point.date === quoteDate ||
+          currentMode === "minute" ||
+          currentMode === "today" ||
+          currentMode === "realtime";
+
+        if (quoteAllowed) {
+          price = quote.now;
+        }
+      }
+
+      setHover(point);
+
+      if (priceRef.current) {
+        chart.setCrosshairPosition(
+          price,
+          point.chartTime as Time,
+          priceRef.current
+        );
+      }
+    };
+
+    const handlePointerLeave = () => {
+      chart.clearCrosshairPosition();
+      setHover(null);
+    };
+
+    container.addEventListener("mousemove", handlePointerMove);
+    container.addEventListener("mouseleave", handlePointerLeave);
+
     let frame = 0;
     const scheduleOverlayRefresh = () => {
       window.cancelAnimationFrame(frame);
@@ -722,6 +812,8 @@ export function IntradayChart({ code, mode, theme, liveQuote }: Props) {
       .subscribeVisibleLogicalRangeChange(scheduleOverlayRefresh);
 
     return () => {
+      container.removeEventListener("mousemove", handlePointerMove);
+      container.removeEventListener("mouseleave", handlePointerLeave);
       window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
       chart

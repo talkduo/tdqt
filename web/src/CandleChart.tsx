@@ -578,7 +578,65 @@ export function CandleChart({
 
     chart.subscribeCrosshairMove(handleCrosshairMove);
 
+    // 鼠标悬浮只根据 X 轴吸附到最近的 K 线，并把横向十字线固定在该 K 线的收盘价位置
+    const handlePointerMove = (event: MouseEvent) => {
+      const currentRows = rowsRef.current;
+
+      if (currentRows.length === 0) {
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const timeScale = chart.timeScale();
+
+      if (
+        x < 0 ||
+        x > timeScale.width() ||
+        y < 0 ||
+        y > rect.height
+      ) {
+        chart.clearCrosshairPosition();
+        setHover(null);
+        return;
+      }
+
+      const logical = timeScale.coordinateToLogical(x);
+
+      if (logical === null) {
+        chart.clearCrosshairPosition();
+        setHover(null);
+        return;
+      }
+
+      const index = Math.min(
+        currentRows.length - 1,
+        Math.max(0, Math.round(logical))
+      );
+      const row = currentRows[index];
+      const previousClose =
+        index > 0 ? currentRows[index - 1].close : undefined;
+
+      setHover(buildLegend(row, previousClose));
+      chart.setCrosshairPosition(
+        row.close,
+        row.date as Time,
+        candleSeries
+      );
+    };
+
+    const handlePointerLeave = () => {
+      chart.clearCrosshairPosition();
+      setHover(null);
+    };
+
+    container.addEventListener("mousemove", handlePointerMove);
+    container.addEventListener("mouseleave", handlePointerLeave);
+
     return () => {
+      container.removeEventListener("mousemove", handlePointerMove);
+      container.removeEventListener("mouseleave", handlePointerLeave);
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       chart.remove();
       chartRef.current = null;
