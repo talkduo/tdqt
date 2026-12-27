@@ -979,6 +979,7 @@ export async function screenFunds(
     let checked = 0;
     let failed = 0;
     let cursor = 0;
+    let streamedMatches = 0;
 
     const evaluate = (candidate: FundRankingItem, metrics: DrawdownMetrics) => {
       const repaired = metrics.repaired;
@@ -1043,7 +1044,10 @@ export async function screenFunds(
           `最新净值${metrics.latestNav.toFixed(4)}（${metrics.latestDate}）`,
       };
       matches.push(matchedItem);
-      hooks?.onMatch?.(matchedItem);
+      if (streamedMatches < limit) {
+        streamedMatches += 1;
+        hooks?.onMatch?.(matchedItem);
+      }
     };
 
     const worker = async () => {

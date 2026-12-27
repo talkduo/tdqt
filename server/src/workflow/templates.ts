@@ -96,6 +96,26 @@ function parseMinAgeYears(query: string): number | undefined {
   return match ? num(match[1]) : undefined;
 }
 
+function parseOutputLimit(query: string): number | undefined {
+  const rangeThenList = query.match(
+    /(?:超出|超过|多于|大于)\s*\d+\s*条[^，。；;]{0,20}?(?:列[出出]+|显示|展示|返回|给出|保留|取)[^0-9]{0,8}?(\d+)\s*条/
+  );
+  if (rangeThenList) {
+    const value = num(rangeThenList[2] ?? rangeThenList[1]);
+    if (value !== undefined) return Math.min(5000, Math.max(1, Math.floor(value)));
+  }
+
+  const direct = query.match(
+    /(?:只列[出出]*|仅列[出出]*|最多|至多|只显示|只展示|只返回|仅显示|仅展示)[^0-9]{0,8}?(\d+)\s*条/
+  );
+  if (direct) {
+    const value = num(direct[1]);
+    if (value !== undefined) return Math.min(5000, Math.max(1, Math.floor(value)));
+  }
+
+  return undefined;
+}
+
 function matchFundDrawdownPlan(query: string): WorkflowTemplateMatch | null {
   if (
     !/(?:最大回撤|回撤修复|回撤后|低位区间|回撤尚未|修复未)/.test(query) ||
@@ -104,8 +124,9 @@ function matchFundDrawdownPlan(query: string): WorkflowTemplateMatch | null {
     return null;
   }
 
+  const requestedLimit = parseOutputLimit(query);
   const args: Record<string, unknown> = {
-    limit: 5000,
+    limit: requestedLimit ?? 5000,
     sortBy: "histMaxDrawdown",
     sortOrder: "desc",
   };
@@ -116,14 +137,19 @@ function matchFundDrawdownPlan(query: string): WorkflowTemplateMatch | null {
   const nav = parseNavBounds(query, true);
   Object.assign(args, nav);
 
-  const ddMatch = query.match(
-    /(?:最大回撤|回撤)[^，。；;]{0,12}?(?:超过|大于|高于|>=|>)\s*(\d+(?:\.\d+)?)\s*%/
-  );
-  if (ddMatch) {
-    args.histMaxDrawdownMin = num(ddMatch[1]);
+  const ddPatterns = [
+    /(?:最大)?(?:回撤|撤回)(?:指数|幅度|率)?[^，。；;]{0,12}?(?:超过|大于|高于|不低于|>=|>|达到|达)\s*(\d+(?:\.\d+)?)\s*%(?:朝上|以上|及以上|\+)?/,
+    /(?:最大)?(?:回撤|撤回)(?:指数|幅度|率)?[^，。；;]{0,8}?(\d+(?:\.\d+)?)\s*%(?:朝上|以上|及以上|\+)/,
+  ];
+  for (const pattern of ddPatterns) {
+    const ddMatch = query.match(pattern);
+    if (ddMatch) {
+      args.histMaxDrawdownMin = num(ddMatch[1]);
+      break;
+    }
   }
 
-  if (/修复尚未完成|修复未完成|尚未修复|未修复|没有修复|仍未修复|未爬升/.test(query)) {
+  if (/修复尚未完成|修复未完成|尚未修复|未修复|没有修复|仍未修复|未爬升|尚未爬升|未回升|尚未回升|未恢复|尚未恢复/.test(query)) {
     args.unrepairedOnly = true;
   }
 
@@ -163,7 +189,7 @@ function matchFundDrawdownPlan(query: string): WorkflowTemplateMatch | null {
           args,
         },
       ],
-      output: { from: "funds", limit: 5000 },
+      output: { from: "funds", limit: requestedLimit ?? 5000 },
     },
   };
 }
@@ -186,12 +212,13 @@ function matchFundStablePlan(query: string): WorkflowTemplateMatch | null {
   else if (weekMatch) stableDays = (num(weekMatch[1]) ?? 1) * 5;
   else if (monthMatch) stableDays = (num(monthMatch[1]) ?? 1) * 20;
 
+  const requestedLimit = parseOutputLimit(query);
   const args: Record<string, unknown> = {
     stableDays: Math.min(60, Math.max(1, stableDays)),
     stableReturnMin: 0,
     positiveRatioMin: 0.7,
     maxDrawdownMax: 2,
-    limit: 5000,
+    limit: requestedLimit ?? 5000,
     sortBy: "stableReturn",
     sortOrder: "desc",
   };
@@ -224,7 +251,7 @@ function matchFundStablePlan(query: string): WorkflowTemplateMatch | null {
           args,
         },
       ],
-      output: { from: "funds", limit: 5000 },
+      output: { from: "funds", limit: requestedLimit ?? 5000 },
     },
   };
 }
@@ -234,7 +261,8 @@ function matchFundBroadPlan(query: string): WorkflowTemplateMatch | null {
     return null;
   }
 
-  const args: Record<string, unknown> = { limit: 5000 };
+  const requestedLimit = parseOutputLimit(query);
+  const args: Record<string, unknown> = { limit: requestedLimit ?? 5000 };
   const fundType = parseFundType(query);
   if (fundType) args.fundType = fundType;
   const minAge = parseMinAgeYears(query);
@@ -300,7 +328,7 @@ function matchFundBroadPlan(query: string): WorkflowTemplateMatch | null {
           args,
         },
       ],
-      output: { from: "funds", limit: 5000 },
+      output: { from: "funds", limit: requestedLimit ?? 5000 },
     },
   };
 }
@@ -332,6 +360,7 @@ function matchStockPriceLevelsPlan(query: string): WorkflowTemplateMatch | null 
     return null;
   }
 
+  const requestedLimit = parseOutputLimit(query);
   const args: Record<string, unknown> = {
     levels,
     matchMode: "all",
@@ -361,7 +390,7 @@ function matchStockPriceLevelsPlan(query: string): WorkflowTemplateMatch | null 
           args,
         },
       ],
-      output: { from: "matches", limit: 5000 },
+      output: { from: "matches", limit: requestedLimit ?? 5000 },
     },
   };
 }
@@ -371,7 +400,9 @@ function matchStockScreenPlan(query: string): WorkflowTemplateMatch | null {
     return null;
   }
 
-  const args: Record<string, unknown> = { limit: 100, sortBy: "percent", sortOrder: "desc" };
+  const requestedLimit = parseOutputLimit(query);
+  const outputLimit = Math.min(100, Math.max(1, requestedLimit ?? 100));
+  const args: Record<string, unknown> = { limit: outputLimit, sortBy: "percent", sortOrder: "desc" };
   let hasFilter = false;
 
   const percent = parsePercentRange(query, ["今日涨幅", "当日涨幅", "涨幅", "涨跌幅", "今日涨跌幅"]);
@@ -468,7 +499,7 @@ function matchStockScreenPlan(query: string): WorkflowTemplateMatch | null {
           args,
         },
       ],
-      output: { from: "stocks", limit: 100 },
+      output: { from: "stocks", limit: outputLimit },
     },
   };
 }
