@@ -266,6 +266,7 @@ export type ChartChatInput = {
   to?: string;
   messages: ChartChatTurn[];
   sessionKey?: string;
+  assetType?: "stock" | "fund";
 };
 
 export type ChartChatResult = {

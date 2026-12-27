@@ -1701,7 +1701,10 @@ export default function App() {
           <div
             className="chart-body"
             onContextMenu={(event) => {
-              if (!selectedItem || isFundSelected || !isKlinePeriod(period)) {
+              if (
+                !selectedItem ||
+                (!isFundSelected && !isKlinePeriod(period))
+              ) {
                 return;
               }
 
@@ -1785,7 +1788,7 @@ export default function App() {
         </div>
       )}
 
-      {chatOpen && selectedItem && !isFundSelected && (
+      {chatOpen && selectedItem && (
         <div
           className={`chat-host${
             view === "market" ? "" : " chat-host-hidden"
@@ -1796,8 +1799,9 @@ export default function App() {
               code: selectedItem.code,
               name: selectedItem.name || selectedItem.code,
               period: isKlinePeriod(period) ? period : "day",
-              from: currentRange.from,
-              to: currentRange.to,
+              from: rangeKey === "ALL" ? "" : currentRange.from,
+              to: rangeKey === "ALL" ? "" : currentRange.to,
+              isFund: isFundSelected,
             }}
             onClose={() => setChatOpen(false)}
           />

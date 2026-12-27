@@ -6,7 +6,12 @@ import {
   type ScreenFilters,
   type StockSnapshot,
 } from "./screener";
-import { isFundWatchCode } from "./funds";
+import {
+  fetchFundNavHistory,
+  fetchFundQuote,
+  isFundWatchCode,
+  normalizeFundCode,
+} from "./funds";
 import {
   screenFunds,
   type FundScreenHooks,
@@ -62,6 +67,7 @@ export type ChartChatContext = {
   adjust: KlineAdjust;
   from?: string;
   to?: string;
+  assetType?: "stock" | "fund";
 };
 
 export type ChartChatTurn = {
@@ -1254,6 +1260,9 @@ type ChartRuntimeRow = {
   ma10: number | null;
   ma20: number | null;
   ma60: number | null;
+  nav?: number;
+  accumulatedNav?: number | null;
+  changePercent?: number | null;
 };
 
 type ChartRuntime = {
@@ -1263,6 +1272,7 @@ type ChartRuntime = {
   from?: string;
   to?: string;
   rows: ChartRuntimeRow[];
+  assetType?: "stock" | "fund";
 };
 
 async function executeTool(
@@ -1454,6 +1464,7 @@ async function executeTool(
     return {
       result: {
         code: chartCtx.code,
+        assetType: chartCtx.assetType ?? "stock",
         period: chartCtx.period,
         adjust: chartCtx.adjust,
         chartRange: `${chartCtx.from ?? "最早"} ~ ${chartCtx.to ?? "最新"}`,
@@ -1461,7 +1472,10 @@ async function executeTool(
         returnedCount: rows.length,
         rows,
       },
-      summary: `读取当前图表 ${rows.length} 根 K 线（区间共 ${filtered.length} 根）`,
+      summary:
+        chartCtx.assetType === "fund"
+          ? `读取当前基金净值 ${rows.length} 条（区间共 ${filtered.length} 条）`
+          : `读取当前图表 ${rows.length} 根 K 线（区间共 ${filtered.length} 根）`,
     };
   }
 
@@ -2030,6 +2044,23 @@ const periodLabels: Record<KlinePeriod, string> = {
   month: "月K",
 };
 
+function formatFundChartRow(row: ChartRuntimeRow): string {
+  return [
+    row.date,
+    rawPrice(row.nav ?? row.close),
+    row.accumulatedNav === null || row.accumulatedNav === undefined
+      ? ""
+      : rawPrice(row.accumulatedNav),
+    row.changePercent === null || row.changePercent === undefined
+      ? ""
+      : rawPrice(row.changePercent),
+    rawPrice(row.ma5),
+    rawPrice(row.ma10),
+    rawPrice(row.ma20),
+    rawPrice(row.ma60),
+  ].join(",");
+}
+
 export async function runChartChat(
   context: ChartChatContext,
   turns: ChartChatTurn[]
@@ -2040,90 +2071,228 @@ export async function runChartChat(
     throw new StockInputError("请先在「设置」页配置 AI 接口（兼容 OpenAI）");
   }
 
+  const isFund = context.assetType === "fund" || isFundWatchCode(context.code);
   const code = normalizeStockCode(context.code);
-  const allRows = await getCachedKlines(code, {
-    period: context.period,
-    adjust: context.adjust,
-    to: context.to,
-  });
+  const rangeFrom = context.from || undefined;
+  const rangeTo = context.to || undefined;
+  let systemPrompt: string;
+  let chartRuntime: ChartRuntime;
 
-  if (allRows.length === 0) {
-    throw new StockInputError("当前图表暂无 K 线数据，无法分析");
-  }
+  if (isFund) {
+    const rawFundCode = normalizeFundCode(context.code);
+    const history = await fetchFundNavHistory(rawFundCode);
+    const fullItems = history.items;
+    const baseRows = fullItems.map((item) => ({
+      date: item.date,
+      open: item.nav,
+      high: item.nav,
+      low: item.nav,
+      close: item.nav,
+      volume: undefined as number | undefined,
+    }));
+    const allRowsWithMa = computeMaValues(baseRows);
+    const allFundRows: ChartRuntimeRow[] = allRowsWithMa.map((row, index) => ({
+      ...row,
+      nav: row.close,
+      accumulatedNav: fullItems[index]?.accumulatedNav ?? null,
+      changePercent: fullItems[index]?.changePercent ?? null,
+    }));
+    const chartRows = allFundRows.filter(
+      (row) =>
+        (!rangeFrom || row.date >= rangeFrom) &&
+        (!rangeTo || row.date <= rangeTo)
+    );
+    const fundName = context.name || history.name || rawFundCode;
 
-  const allWithMa = computeMaValues(allRows);
-  const chartRows = allWithMa.filter(
-    (row) =>
-      (!context.from || row.date >= context.from) &&
-      (!context.to || row.date <= context.to)
-  );
-
-  if (chartRows.length === 0) {
-    throw new StockInputError("当前图表区间内暂无 K 线数据，无法分析");
-  }
-
-  const first = chartRows[0];
-  const last = chartRows[chartRows.length - 1];
-  let highest = chartRows[0];
-  let lowest = chartRows[0];
-  let volumeSum = 0;
-  let volumeCount = 0;
-  let upDays = 0;
-  let downDays = 0;
-
-  for (let index = 0; index < chartRows.length; index += 1) {
-    const row = chartRows[index];
-
-    if (row.high > highest.high) {
-      highest = row;
+    if (chartRows.length === 0 && history.kind !== "money") {
+      throw new StockInputError("当前图表区间内暂无净值数据，无法分析");
     }
 
-    if (row.low < lowest.low) {
-      lowest = row;
+    let recentRows: ChartRuntimeRow[] = [];
+    let summaryLines: string[];
+    let dataTable = "";
+
+    if (chartRows.length > 0) {
+      const first = chartRows[0];
+      const last = chartRows[chartRows.length - 1];
+      let highest = chartRows[0];
+      let lowest = chartRows[0];
+      let peak = chartRows[0].close;
+      let maxDrawdown = 0;
+      let upDays = 0;
+      let downDays = 0;
+
+      for (let index = 0; index < chartRows.length; index += 1) {
+        const row = chartRows[index];
+
+        if (row.close > highest.close) {
+          highest = row;
+        }
+
+        if (row.close < lowest.close) {
+          lowest = row;
+        }
+
+        if (row.close > peak) {
+          peak = row.close;
+        }
+
+        if (peak > 0) {
+          const drawdown = ((peak - row.close) / peak) * 100;
+
+          if (drawdown > maxDrawdown) {
+            maxDrawdown = drawdown;
+          }
+        }
+
+        if (index > 0) {
+          if (row.close > chartRows[index - 1].close) {
+            upDays += 1;
+          } else if (row.close < chartRows[index - 1].close) {
+            downDays += 1;
+          }
+        }
+      }
+
+      const changePercent =
+        first.close > 0 ? ((last.close - first.close) / first.close) * 100 : 0;
+      recentRows = chartRows.slice(-120);
+      summaryLines = [
+        `当前基金：${fundName}（${code} / ${rawFundCode}）`,
+        "图表类型：场外基金单位净值走势（净值数据来自 AkShare 全量历史净值）",
+        `图表区间：${rangeFrom ?? "最早"} 至 ${rangeTo ?? "最新"}，共 ${chartRows.length} 个净值点`,
+        `区间首日：${first.date} 单位净值 ${rawPrice(first.close)}`,
+        `区间末日：${last.date} 单位净值 ${rawPrice(last.close)}，累计净值 ${rawPrice(last.accumulatedNav ?? null)}，日涨跌 ${last.changePercent === null || last.changePercent === undefined ? "--" : `${last.changePercent.toFixed(2)}%`}`,
+        `区间涨跌幅（首日净值至末日净值）：${changePercent.toFixed(2)}%`,
+        `区间最高单位净值：${rawPrice(highest.close)}（${highest.date}），区间最低：${rawPrice(lowest.close)}（${lowest.date}）`,
+        `区间最大回撤：${maxDrawdown.toFixed(2)}%，上涨天数 ${upDays}，下跌天数 ${downDays}`,
+        `最新均线：MA5=${rawPrice(last.ma5)}，MA10=${rawPrice(last.ma10)}，MA20=${rawPrice(last.ma20)}，MA60=${rawPrice(last.ma60)}`,
+        `数据说明：系统已提供区间统计和最近 ${recentRows.length} 条净值明细（若区间超过 120 条，更早数据可调用 get_chart_klines 按日期获取）；均线按完整历史净值计算。`,
+      ];
+      dataTable = [
+        "date,nav,accumulatedNav,changePercent,ma5,ma10,ma20,ma60",
+        ...recentRows.map(formatFundChartRow),
+      ].join("\n");
+    } else {
+      const quote = await fetchFundQuote(history.code).catch(() => null);
+      summaryLines = [
+        `当前基金：${fundName}（${code} / ${rawFundCode}）`,
+        "图表类型：货币基金（无单位净值走势，单位净值恒为 1.0000）",
+        quote
+          ? `最新数据：净值日期 ${quote.navDate ?? "--"}，7日年化 ${quote.sevenDayYield ?? "--"}%，万份收益 ${quote.tenThousandYield ?? "--"}`
+          : "暂无货币基金收益数据",
+        "说明：货币基金主要关注 7 日年化收益率与万份收益，不适用单位净值趋势、均线或 K 线分析。",
+      ];
     }
 
-    if (row.volume !== null) {
-      volumeSum += row.volume;
-      volumeCount += 1;
+    systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的基金图表分析助手。当前用户在一张基金净值走势图上右键打开了 AI 分析聊天，你可以直接使用下面提供的当前图表上下文与数据，也可以调用工具获取更多数据。
+
+${summaryLines.join("\n")}
+${dataTable ? `\n最近 ${recentRows.length} 条净值明细（CSV）：\n${dataTable}\n` : ""}
+可用工具：
+- get_chart_klines：读取当前基金净值图任意日期区间的净值明细（含累计净值、日涨跌与均线）。
+- get_fund_quote：查询基金最新净值、日涨跌、累计净值，货币基金 7 日年化与万份收益。
+- screen_funds：按基金类型、收益、回撤、稳定性等条件筛选全市场基金。
+- get_watchlist：获取用户自选列表。
+
+规则：
+1. 回答必须基于提供的净值数据或工具返回的真实数据，禁止编造净值、指标或收益。
+2. 用户问及当前图表其他日期的净值、均线、回撤、区间收益等，优先使用已有数据；不足时调用 get_chart_klines。
+3. 用户需求涉及其他基金、基金筛选或自选基金对比时，调用 get_fund_quote / screen_funds / get_watchlist 等工具取数后再回答。
+4. 用中文简洁清晰地分析，可分点说明净值趋势、均线、区间收益、回撤与风险；不要给出确定性买卖指令或投资建议，结尾提示“以上分析仅供参考”。`;
+    chartRuntime = {
+      code,
+      period: context.period,
+      adjust: context.adjust,
+      from: rangeFrom,
+      to: rangeTo,
+      rows: chartRows,
+      assetType: "fund",
+    };
+  } else {
+    const allRows = await getCachedKlines(code, {
+      period: context.period,
+      adjust: context.adjust,
+      to: context.to,
+    });
+
+    if (allRows.length === 0) {
+      throw new StockInputError("当前图表暂无 K 线数据，无法分析");
     }
 
-    if (index > 0) {
-      if (row.close > chartRows[index - 1].close) {
-        upDays += 1;
-      } else if (row.close < chartRows[index - 1].close) {
-        downDays += 1;
+    const allWithMa = computeMaValues(allRows);
+    const chartRows = allWithMa.filter(
+      (row) =>
+        (!rangeFrom || row.date >= rangeFrom) &&
+        (!rangeTo || row.date <= rangeTo)
+    );
+
+    if (chartRows.length === 0) {
+      throw new StockInputError("当前图表区间内暂无 K 线数据，无法分析");
+    }
+
+    const first = chartRows[0];
+    const last = chartRows[chartRows.length - 1];
+    let highest = chartRows[0];
+    let lowest = chartRows[0];
+    let volumeSum = 0;
+    let volumeCount = 0;
+    let upDays = 0;
+    let downDays = 0;
+
+    for (let index = 0; index < chartRows.length; index += 1) {
+      const row = chartRows[index];
+
+      if (row.high > highest.high) {
+        highest = row;
+      }
+
+      if (row.low < lowest.low) {
+        lowest = row;
+      }
+
+      if (row.volume !== null) {
+        volumeSum += row.volume;
+        volumeCount += 1;
+      }
+
+      if (index > 0) {
+        if (row.close > chartRows[index - 1].close) {
+          upDays += 1;
+        } else if (row.close < chartRows[index - 1].close) {
+          downDays += 1;
+        }
       }
     }
-  }
 
-  const changePercent =
-    first.open > 0 ? ((last.close - first.open) / first.open) * 100 : 0;
-  const recentRows = chartRows.slice(-120);
-  const latestMa = {
-    ma5: last.ma5,
-    ma10: last.ma10,
-    ma20: last.ma20,
-    ma60: last.ma60,
-  };
-  const summaryLines = [
-    `当前股票：${context.name || code}（${code}）`,
-    `图表周期：${periodLabels[context.period]}（${context.period}），复权方式：${context.adjust === "none" ? "不复权" : context.adjust === "qfq" ? "前复权" : "后复权"}`,
-    `图表区间：${context.from ?? "最早"} 至 ${context.to ?? "最新"}，共 ${chartRows.length} 根 K 线`,
-    `区间首根：${first.date} 开盘 ${rawPrice(first.open)} 收盘 ${rawPrice(first.close)}`,
-    `区间末根：${last.date} 开盘 ${rawPrice(last.open)} 最高 ${rawPrice(last.high)} 最低 ${rawPrice(last.low)} 收盘 ${rawPrice(last.close)}`,
-    `区间涨跌幅（首开至末收）：${changePercent.toFixed(2)}%`,
-    `区间最高：${rawPrice(highest.high)}（${highest.date}），区间最低：${rawPrice(lowest.low)}（${lowest.date}）`,
-    `区间平均成交量：${volumeCount > 0 ? Math.round(volumeSum / volumeCount) : "--"}，上涨根数 ${upDays}，下跌根数 ${downDays}`,
-    `最新均线：MA5=${rawPrice(latestMa.ma5)}，MA10=${rawPrice(latestMa.ma10)}，MA20=${rawPrice(latestMa.ma20)}，MA60=${rawPrice(latestMa.ma60)}`,
-    `数据说明：系统已提供区间统计和最近 ${recentRows.length} 根 K 线明细（若区间超过 120 根，更早数据可调用 get_chart_klines 按日期获取）；表中均线由完整历史数据计算。`,
-  ];
+    const changePercent =
+      first.open > 0 ? ((last.close - first.open) / first.open) * 100 : 0;
+    const recentRows = chartRows.slice(-120);
+    const latestMa = {
+      ma5: last.ma5,
+      ma10: last.ma10,
+      ma20: last.ma20,
+      ma60: last.ma60,
+    };
+    const summaryLines = [
+      `当前股票：${context.name || code}（${code}）`,
+      `图表周期：${periodLabels[context.period]}（${context.period}），复权方式：${context.adjust === "none" ? "不复权" : context.adjust === "qfq" ? "前复权" : "后复权"}`,
+      `图表区间：${rangeFrom ?? "最早"} 至 ${rangeTo ?? "最新"}，共 ${chartRows.length} 根 K 线`,
+      `区间首根：${first.date} 开盘 ${rawPrice(first.open)} 收盘 ${rawPrice(first.close)}`,
+      `区间末根：${last.date} 开盘 ${rawPrice(last.open)} 最高 ${rawPrice(last.high)} 最低 ${rawPrice(last.low)} 收盘 ${rawPrice(last.close)}`,
+      `区间涨跌幅（首开至末收）：${changePercent.toFixed(2)}%`,
+      `区间最高：${rawPrice(highest.high)}（${highest.date}），区间最低：${rawPrice(lowest.low)}（${lowest.date}）`,
+      `区间平均成交量：${volumeCount > 0 ? Math.round(volumeSum / volumeCount) : "--"}，上涨根数 ${upDays}，下跌根数 ${downDays}`,
+      `最新均线：MA5=${rawPrice(latestMa.ma5)}，MA10=${rawPrice(latestMa.ma10)}，MA20=${rawPrice(latestMa.ma20)}，MA60=${rawPrice(latestMa.ma60)}`,
+      `数据说明：系统已提供区间统计和最近 ${recentRows.length} 根 K 线明细（若区间超过 120 根，更早数据可调用 get_chart_klines 按日期获取）；表中均线由完整历史数据计算。`,
+    ];
 
-  const dataTable = [
-    "date,open,high,low,close,volume,ma5,ma10,ma20,ma60",
-    ...recentRows.map(formatChartRow),
-  ].join("\n");
+    const dataTable = [
+      "date,open,high,low,close,volume,ma5,ma10,ma20,ma60",
+      ...recentRows.map(formatChartRow),
+    ].join("\n");
 
-  const chartSystemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票图表分析助手。当前用户在一张蜡烛图上右键打开了 AI 分析聊天，你可以直接使用下面提供的当前图表上下文与数据，也可以调用工具获取更多数据。
+    systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票图表分析助手。当前用户在一张蜡烛图上右键打开了 AI 分析聊天，你可以直接使用下面提供的当前图表上下文与数据，也可以调用工具获取更多数据。
 
 ${summaryLines.join("\n")}
 
@@ -2143,6 +2312,17 @@ ${dataTable}
 3. 用户需求涉及其他股票、其他周期或自选股对比时，调用 get_stock_klines / get_watchlist / get_stock_quote 等工具跨图取数后再回答。
 4. 用中文简洁清晰地分析，可分点说明趋势、均线、量能、关键价位与风险；不要给出确定性买卖指令或投资建议，结尾提示“以上分析仅供参考”。`;
 
+    chartRuntime = {
+      code,
+      period: context.period,
+      adjust: context.adjust,
+      from: rangeFrom,
+      to: rangeTo,
+      rows: chartRows,
+      assetType: "stock",
+    };
+  }
+
   const historyMessages: ChatMessage[] = turns
     .slice(-12)
     .map((turn) => ({
@@ -2151,18 +2331,9 @@ ${dataTable}
     }));
 
   const messages: ChatMessage[] = [
-    { role: "system", content: chartSystemPrompt },
+    { role: "system", content: systemPrompt },
     ...historyMessages,
   ];
-
-  const chartRuntime: ChartRuntime = {
-    code,
-    period: context.period,
-    adjust: context.adjust,
-    from: context.from,
-    to: context.to,
-    rows: chartRows,
-  };
 
   const tools = [...aiTools, ...chartExtraTools];
   const steps: AiSearchStep[] = [];

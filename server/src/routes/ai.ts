@@ -339,6 +339,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       to?: unknown;
       messages?: unknown;
       sessionKey?: unknown;
+      assetType?: unknown;
     };
   }>("/api/ai/chart-chat", async (request) => {
     const body = request.body ?? {};
@@ -420,6 +421,10 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       typeof body.name === "string" && body.name.trim()
         ? body.name.trim()
         : code;
+    const assetType: "stock" | "fund" =
+      body.assetType === "fund" || code.toUpperCase().startsWith("OF")
+        ? "fund"
+        : "stock";
 
     if (sessionKey) {
       await beginChatSession(
@@ -444,6 +449,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
           adjust,
           from,
           to,
+          assetType,
         },
         trimmedTurns
       );

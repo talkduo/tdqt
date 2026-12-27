@@ -22,6 +22,7 @@ export type ChartChatContext = {
   period: "day" | "week" | "month";
   from: string;
   to: string;
+  isFund?: boolean;
 };
 
 type Message = ChatSessionMessage & {
@@ -41,10 +42,16 @@ const periodLabels: Record<"day" | "week" | "month", string> = {
   month: "月K",
 };
 
-const suggestions = [
+const stockSuggestions = [
   "分析当前图表的趋势、均线和成交量变化",
   "当前图表的关键支撑位和压力位在哪里？",
   "对比当前股票和自选列表中其他股票近20日表现",
+];
+
+const fundSuggestions = [
+  "分析当前基金净值走势、均线和回撤风险",
+  "当前区间基金的关键支撑位和压力位在哪里？",
+  "对比当前基金和自选列表中其他基金近20日表现",
 ];
 
 function getStoredWidth(): number {
@@ -97,6 +104,7 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
   contextKeyRef.current = contextKey;
 
   const loading = localLoading || serverPending;
+  const suggestions = context.isFund ? fundSuggestions : stockSuggestions;
 
   useEffect(() => {
     let cancelled = false;
@@ -233,6 +241,7 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
         to: requestContext.to,
         messages: nextMessages.map(({ role, content }) => ({ role, content })),
         sessionKey: requestKey,
+        assetType: requestContext.isFund ? "fund" : "stock",
       });
 
       if (
@@ -340,8 +349,9 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
         <div>
           <h3>AI 图表分析</h3>
           <div className="chat-context">
-            {context.name} {context.code} · {periodLabels[context.period]} ·{" "}
-            {context.from} 至 {context.to}
+            {context.name} {context.code} ·{" "}
+            {context.isFund ? "净值走势" : periodLabels[context.period]} ·{" "}
+            {context.from || "最早"} 至 {context.to || "最新"}
           </div>
         </div>
         <div className="chat-head-actions">
@@ -377,7 +387,11 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
       <div className="chat-body" ref={bodyRef}>
         {messages.length === 0 && !loading && (
           <div className="chat-empty">
-            <div>已加载当前蜡烛图数据，可直接提问；对话会自动保存。</div>
+            <div>
+              {context.isFund
+                ? "已加载当前基金净值数据，可直接提问；对话会自动保存。"
+                : "已加载当前蜡烛图数据，可直接提问；对话会自动保存。"}
+            </div>
             <div className="chat-tips">
               <div>例如：</div>
               {suggestions.map((suggestion) => (
@@ -437,7 +451,11 @@ export function ChartChat({ context, onClose }: ChartChatProps) {
             }
           }}
           onKeyDown={handleKeyDown}
-          placeholder="询问当前图表，例如：分析当前趋势和支撑位"
+          placeholder={
+            context.isFund
+              ? "询问当前基金，例如：分析净值趋势和回撤风险"
+              : "询问当前图表，例如：分析当前趋势和支撑位"
+          }
           disabled={loading}
           spellCheck={false}
         />
