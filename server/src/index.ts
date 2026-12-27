@@ -8,10 +8,12 @@ import { config } from "./config";
 import { closeDatabase, openDatabase, query } from "./db";
 import { runMigrations } from "./migrate";
 import { realtimeHub } from "./realtime";
+import { ensureFundDirectory } from "./funds";
 import { aiRoutes } from "./routes/ai";
 import { realtimeRoutes } from "./routes/realtime";
 import { alertsRoutes } from "./routes/alerts";
 import { stocksRoutes } from "./routes/stocks";
+import { fundsRoutes } from "./routes/funds";
 import { watchlistRoutes } from "./routes/watchlist";
 import { StockInputError, StockUpstreamError } from "./stocks";
 
@@ -50,9 +52,14 @@ async function main(): Promise<void> {
 
   await app.register(watchlistRoutes);
   await app.register(stocksRoutes);
+  await app.register(fundsRoutes);
   await app.register(realtimeRoutes);
   await app.register(alertsRoutes);
   await app.register(aiRoutes);
+
+  void ensureFundDirectory().catch(() => {
+    // 启动时基金目录拉取失败不阻塞行情服务，稍后检索时重试
+  });
 
   realtimeHub.start();
 

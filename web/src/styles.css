@@ -2276,3 +2276,82 @@ body.resizing {
   white-space: pre-wrap;
   line-height: 1.7;
 }
+
+
+.add-form-wrap {
+  position: relative;
+}
+
+.fund-suggest {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 14px;
+  right: auto;
+  z-index: 35;
+  width: 380px;
+  max-width: min(460px, calc(100vw - 40px));
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+}
+
+.fund-suggest-head {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.fund-suggest-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fund-suggest-item:hover {
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.fund-suggest-code {
+  flex: none;
+  font-family: var(--font-mono);
+  color: var(--text-soft);
+}
+
+.fund-suggest-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fund-suggest-type {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.fund-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--muted);
+}
+
+.legend-muted {
+  color: var(--muted);
+}

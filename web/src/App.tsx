@@ -4,6 +4,7 @@ import {
   api,
   type AlertDirection,
   type AlertRule,
+  type FundSearchItem,
   type Kline,
   type Quote,
   type QuotesStreamPayload,
@@ -11,6 +12,7 @@ import {
 } from "./api";
 import { CandleChart } from "./CandleChart";
 import { ChartChat } from "./ChartChat";
+import { FundChart } from "./FundChart";
 import { IntradayChart } from "./IntradayChart";
 import { OrderBook } from "./OrderBook";
 import { SearchPage } from "./SearchPage";
@@ -33,6 +35,23 @@ const periodOptions: Array<{ value: Period; label: string }> = [
 ];
 
 const klinePeriods: KlinePeriod[] = ["day", "week", "month"];
+const fundRangeKeys: RangeKey[] = ["1M", "3M", "6M", "1Y"];
+
+function isFundCode(code: string): boolean {
+  return code.startsWith("OF");
+}
+
+function displayAssetCode(code: string): string {
+  return code.startsWith("OF") ? code.slice(2) : code;
+}
+
+function formatFundNav(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  return value.toFixed(4);
+}
 
 function isKlinePeriod(value: Period): value is KlinePeriod {
   return klinePeriods.includes(value as KlinePeriod);
@@ -174,6 +193,27 @@ function buildQuoteStats(
 ): QuoteStat[] {
   if (!quote) {
     return [];
+  }
+
+  if (isFundCode(code)) {
+    return [
+      { label: "单位净值", value: formatFundNav(quote.now) },
+      {
+        label: "日涨跌幅",
+        value: formatPercent(quote.percent),
+        tone: percentClass(quote.percent),
+      },
+      {
+        label: "净值日期",
+        value: quote.navDate || quote.timestamp || "--",
+      },
+      {
+        label: "累计净值",
+        value: formatFundNav(quote.accumulatedNav),
+      },
+      { label: "基金类型", value: quote.fundType || "--" },
+      { label: "数据来源", value: "场外基金净值" },
+    ];
   }
 
   const isHK = code.startsWith("HK");
@@ -334,6 +374,7 @@ export default function App() {
   const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
   const [showOrderBook, setShowOrderBook] = useState(getInitialShowOrderBook);
+  const [fundSuggestions, setFundSuggestions] = useState<FundSearchItem[]>([]);
   const [sessionSplit, setSessionSplit] = useState(true);
   const [showBreakData, setShowBreakData] = useState(true);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -644,7 +685,7 @@ export default function App() {
   }, [klines]);
 
   useEffect(() => {
-    if (!selectedCode || !isKlinePeriod(period)) {
+    if (!selectedCode || isFundCode(selectedCode) || !isKlinePeriod(period)) {
       setKlines([]);
       klinesRef.current = [];
       setKlinesLoading(false);
@@ -687,7 +728,7 @@ export default function App() {
   }, [selectedCode, period]);
 
   useEffect(() => {
-    if (!selectedCode || !isKlinePeriod(period)) {
+    if (!selectedCode || isFundCode(selectedCode) || !isKlinePeriod(period)) {
       return;
     }
 
@@ -772,22 +813,21 @@ export default function App() {
     document.addEventListener("mouseup", handleUp);
   }
 
-  async function handleAdd(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
+  async function addWatchByCode(rawCode: string) {
     if (adding) {
       return;
     }
 
-    const code = addCode.trim();
+    const code = rawCode.trim();
 
     if (!code) {
-      setAddError("请输入股票代码");
+      setAddError("请输入股票或基金代码");
       return;
     }
 
     setAdding(true);
     setAddError(null);
+    setFundSuggestions([]);
 
     try {
       const response = await api.addWatch(code);
@@ -813,6 +853,41 @@ export default function App() {
       setAdding(false);
     }
   }
+
+  function handleAdd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void addWatchByCode(addCode);
+  }
+
+  useEffect(() => {
+    const keyword = addCode.trim();
+
+    if (!keyword || keyword.toUpperCase().startsWith("OF")) {
+      setFundSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .searchFunds(keyword, 12)
+        .then((response) => {
+          if (!cancelled) {
+            setFundSuggestions(response.items);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFundSuggestions([]);
+          }
+        });
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [addCode]);
 
   async function handleRemove(item: WatchItem) {
     if (removingCode) {
@@ -955,6 +1030,10 @@ export default function App() {
   }, [viewMenuOpen]);
 
   const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
+  const isFundSelected = selectedItem?.market === "OF";
+  const visibleRangeOptions = isFundSelected
+    ? rangeOptions.filter((option) => fundRangeKeys.includes(option.value))
+    : rangeOptions;
   const periodLabel =
     periodOptions.find((option) => option.value === period)?.label ?? "";
   const currentRange =
@@ -966,6 +1045,12 @@ export default function App() {
   const rangeStart = isIntradayRange(rangeKey) ? null : currentRange.from;
   const rangeEnd = isIntradayRange(rangeKey) ? null : currentRange.to;
   const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
+  useEffect(() => {
+    if (isFundSelected && !fundRangeKeys.includes(rangeKey)) {
+      setRangeKey("3M");
+    }
+  }, [isFundSelected, rangeKey]);
+
   const selectedAlerts = alerts.filter((rule) => rule.code === selectedCode);
   const alertCodes = new Set(
     alerts.filter((rule) => rule.enabled).map((rule) => rule.code)
@@ -1164,25 +1249,50 @@ export default function App() {
             </div>
           </div>
 
-          <form className="add-form" onSubmit={handleAdd}>
-            <input
-              className="code-input"
-              value={addCode}
-              onChange={(event) => {
-                setAddCode(event.target.value);
-                if (addError) {
-                  setAddError(null);
-                }
-              }}
-              placeholder="输入代码，如 SH510500"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="股票代码"
-            />
-            <button type="submit" className="btn primary" disabled={adding}>
-              {adding ? "添加中" : "添加"}
-            </button>
-          </form>
+          <div className="add-form-wrap">
+            <form className="add-form" onSubmit={handleAdd}>
+              <input
+                className="code-input"
+                value={addCode}
+                onChange={(event) => {
+                  setAddCode(event.target.value);
+                  if (addError) {
+                    setAddError(null);
+                  }
+                }}
+                placeholder="代码或基金名称，如 SH510500、OF000001"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="股票或基金代码"
+                onBlur={() => {
+                  window.setTimeout(() => setFundSuggestions([]), 120);
+                }}
+              />
+              <button type="submit" className="btn primary" disabled={adding}>
+                {adding ? "添加中" : "添加"}
+              </button>
+            </form>
+            {fundSuggestions.length > 0 && (
+              <div className="fund-suggest" role="listbox" aria-label="基金搜索结果">
+                <div className="fund-suggest-head">基金</div>
+                {fundSuggestions.map((item) => (
+                  <button
+                    key={item.code}
+                    type="button"
+                    className="fund-suggest-item"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void addWatchByCode(item.code)}
+                  >
+                    <span className="fund-suggest-code">{item.fundCode}</span>
+                    <span className="fund-suggest-name">{item.name}</span>
+                    <span className="fund-suggest-type">
+                      {item.exchangeTraded ? "场内" : "场外"} · {item.type}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {addError && (
             <div className="inline-error" role="alert">
@@ -1195,9 +1305,9 @@ export default function App() {
               <div className="empty">正在加载自选列表...</div>
             ) : items.length === 0 ? (
               <div className="empty">
-                <div className="empty-title">尚未添加自选股票</div>
+                <div className="empty-title">尚未添加自选股票或基金</div>
                 <div className="empty-desc">
-                  在上方输入股票代码即可添加到自选列表
+                  在上方输入代码，或搜索基金名称添加到自选列表
                 </div>
               </div>
             ) : (
@@ -1219,9 +1329,14 @@ export default function App() {
                     }}
                   >
                     <div className="watch-main">
-                      <div className="watch-name">{item.name || item.code}</div>
+                      <div className="watch-name">
+                        {item.name || displayAssetCode(item.code)}
+                        {item.market === "OF" && (
+                          <span className="fund-badge">基金</span>
+                        )}
+                      </div>
                       <div className="watch-code">
-                        {item.code}
+                        {displayAssetCode(item.code)}
                         {alertCodes.has(item.code) && (
                           <span className="rule-tag">提醒</span>
                         )}
@@ -1290,7 +1405,9 @@ export default function App() {
               <div className="chart-title">
                 <div className="chart-name-row">
                   <h2>{selectedItem.name}</h2>
-                  <span className="code-tag">{selectedItem.code}</span>
+                  <span className="code-tag">
+                    {displayAssetCode(selectedItem.code)}
+                  </span>
                   {selectedItem.quote?.board && (
                     <span className="stock-tag">
                       {selectedItem.quote.board}
@@ -1304,7 +1421,9 @@ export default function App() {
                       selectedItem.quote?.percent
                     )}`}
                   >
-                    {formatPrice(selectedItem.quote?.now)}
+                    {isFundSelected
+                      ? formatFundNav(selectedItem.quote?.now)
+                      : formatPrice(selectedItem.quote?.now)}
                   </span>
                   <span
                     className={`big-change ${percentClass(
@@ -1313,7 +1432,7 @@ export default function App() {
                   >
                     {selectedItem.quote?.change !== null &&
                     selectedItem.quote?.change !== undefined
-                      ? `${selectedItem.quote.change > 0 ? "+" : ""}${selectedItem.quote.change.toFixed(2)}`
+                      ? `${selectedItem.quote.change > 0 ? "+" : ""}${selectedItem.quote.change.toFixed(isFundSelected ? 4 : 2)}`
                       : "--"}
                   </span>
                   <span
@@ -1325,43 +1444,48 @@ export default function App() {
                   </span>
                   {selectedItem.quote?.timestamp && (
                     <span className="quote-meta">
-                      <span>更新 {selectedItem.quote.timestamp}</span>
+                      <span>
+                        {isFundSelected ? "净值" : "更新"}{" "}
+                        {selectedItem.quote.timestamp}
+                      </span>
                     </span>
                   )}
                 </div>
               </div>
             ) : (
               <div className="chart-title">
-                <h2 className="muted-title">请选择自选股票</h2>
+                <h2 className="muted-title">请选择自选股票或基金</h2>
               </div>
             )}
 
             <div className="chart-controls">
-              <div className="segmented" role="group" aria-label="K线周期">
-                {periodOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={period === option.value ? "active" : undefined}
-                    onClick={() => {
-                      setPeriod(option.value);
+              {!isFundSelected && (
+                <div className="segmented" role="group" aria-label="K线周期">
+                  {periodOptions.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={period === option.value ? "active" : undefined}
+                      onClick={() => {
+                        setPeriod(option.value);
 
-                      if (option.value === "minute") {
-                        setRangeKey("realtime");
-                      } else if (option.value === "five_day") {
-                        setRangeKey("5D");
-                      } else if (isIntradayRange(rangeKey)) {
-                        setRangeKey("3M");
-                      }
-                    }}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+                        if (option.value === "minute") {
+                          setRangeKey("realtime");
+                        } else if (option.value === "five_day") {
+                          setRangeKey("5D");
+                        } else if (isIntradayRange(rangeKey)) {
+                          setRangeKey("3M");
+                        }
+                      }}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="segmented" role="group" aria-label="时间范围">
-                {rangeOptions.map((option) => (
+                {visibleRangeOptions.map((option) => (
                   <button
                     key={option.value}
                     type="button"
@@ -1382,7 +1506,7 @@ export default function App() {
                 ))}
               </div>
 
-              {selectedItem && (
+              {selectedItem && !isFundSelected && (
                 <button
                   type="button"
                   className={`btn small${showOrderBook ? " primary" : ""}`}
@@ -1445,7 +1569,7 @@ export default function App() {
           {selectedItem && (
             <div className="alert-bar">
               <form className="alert-form" onSubmit={handleAddAlert}>
-                <span className="alert-label">价格提醒</span>
+                <span className="alert-label">{isFundSelected ? "净值提醒" : "价格提醒"}</span>
                 <select
                   value={alertDirection}
                   onChange={(event) =>
@@ -1465,7 +1589,7 @@ export default function App() {
                       setAlertError(null);
                     }
                   }}
-                  placeholder="提醒价格"
+                  placeholder={isFundSelected ? "提醒净值" : "提醒价格"}
                   inputMode="decimal"
                   aria-label="提醒价格"
                 />
@@ -1530,7 +1654,7 @@ export default function App() {
           <div
             className="chart-body"
             onContextMenu={(event) => {
-              if (!selectedItem || !isKlinePeriod(period)) {
+              if (!selectedItem || isFundSelected || !isKlinePeriod(period)) {
                 return;
               }
 
@@ -1543,7 +1667,14 @@ export default function App() {
           >
             <div className="chart-main">
               {selectedItem ? (
-                isKlinePeriod(period) && !isIntradayRange(rangeKey) ? (
+                isFundSelected ? (
+                  <FundChart
+                    code={selectedItem.code}
+                    from={rangeStart}
+                    to={rangeEnd}
+                    theme={theme}
+                  />
+                ) : isKlinePeriod(period) && !isIntradayRange(rangeKey) ? (
                   <CandleChart
                     data={klines}
                     loading={klinesLoading}
@@ -1574,12 +1705,12 @@ export default function App() {
                 )
               ) : (
                 <div className="empty chart-empty">
-                  点击左侧自选股票查看行情图表
+                  点击左侧自选股票或基金查看行情图表
                 </div>
               )}
             </div>
 
-            {selectedItem && showOrderBook && (
+            {selectedItem && showOrderBook && !isFundSelected && (
               <OrderBook
                 code={selectedItem.code}
                 quote={selectedItem.quote}
@@ -1607,7 +1738,7 @@ export default function App() {
         </div>
       )}
 
-      {chatOpen && selectedItem && (
+      {chatOpen && selectedItem && !isFundSelected && (
         <div
           className={`chat-host${
             view === "market" ? "" : " chat-host-hidden"

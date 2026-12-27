@@ -86,7 +86,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
     );
 
     if (existing.rowCount && existing.rowCount > 0) {
-      throw new StockInputError("该股票已在自选列表中");
+      throw new StockInputError("该股票或基金已在自选列表中");
     }
 
     const quote = await fetchQuote(code);

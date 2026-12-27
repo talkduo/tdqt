@@ -1,0 +1,286 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ColorType,
+  CrosshairMode,
+  createChart,
+  LineSeries,
+  LineStyle,
+  type IChartApi,
+  type ISeriesApi,
+  type MouseEventParams,
+  type Time,
+} from "lightweight-charts";
+
+import { api, type FundNavPoint } from "./api";
+
+type Theme = "light" | "dark";
+
+type Props = {
+  code: string;
+  from: string | null;
+  to: string | null;
+  theme: Theme;
+};
+
+const palettes = {
+  light: {
+    background: "#ffffff",
+    text: "#5f6368",
+    grid: "#f0f0f0",
+    border: "#e5e5e5",
+    crosshair: "rgba(229, 57, 53, 0.65)",
+    crosshairLabel: "#e53935",
+    line: "#2563eb",
+  },
+  dark: {
+    background: "#000000",
+    text: "#a3a3a3",
+    grid: "#141414",
+    border: "#262626",
+    crosshair: "rgba(239, 83, 80, 0.65)",
+    crosshairLabel: "#ef5350",
+    line: "#60a5fa",
+  },
+} as const;
+
+function formatNav(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  return value.toFixed(4);
+}
+
+function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "--";
+  }
+
+  return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+function toneClass(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "flat";
+  }
+
+  return value > 0 ? "up" : value < 0 ? "down" : "flat";
+}
+
+export function FundChart({ code, from, to, theme }: Props) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const lineRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const pointsRef = useRef<FundNavPoint[]>([]);
+  const [items, setItems] = useState<FundNavPoint[]>([]);
+  const [name, setName] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    api
+      .fundNav(code, { from: from ?? undefined, to: to ?? undefined })
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+
+        setItems(result.items);
+        setName(result.name);
+      })
+      .catch((fetchError) => {
+        if (cancelled) {
+          return;
+        }
+
+        setItems([]);
+        setError(
+          fetchError instanceof Error ? fetchError.message : "基金净值加载失败"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [code, from, to]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+
+    if (!container) {
+      return;
+    }
+
+    const palette = palettes[theme];
+    const chart = createChart(container, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: palette.background },
+        textColor: palette.text,
+        fontFamily:
+          '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: palette.grid },
+        horzLines: { color: palette.grid },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: {
+          color: palette.crosshair,
+          width: 1,
+          style: LineStyle.Solid,
+          labelBackgroundColor: palette.crosshairLabel,
+        },
+        horzLine: {
+          color: palette.crosshair,
+          width: 1,
+          style: LineStyle.Solid,
+          labelBackgroundColor: palette.crosshairLabel,
+        },
+      },
+      rightPriceScale: {
+        borderColor: palette.border,
+        scaleMargins: { top: 0.08, bottom: 0.08 },
+      },
+      timeScale: {
+        borderColor: palette.border,
+        rightOffset: 2,
+        timeVisible: false,
+      },
+      localization: {
+        priceFormatter: (price: number) => price.toFixed(4),
+      },
+    });
+    const series = chart.addSeries(LineSeries, {
+      color: palette.line,
+      lineWidth: 2,
+      priceLineVisible: true,
+      lastValueVisible: true,
+      crosshairMarkerVisible: true,
+      priceFormat: { type: "price", precision: 4, minMove: 0.0001 },
+    });
+
+    const handleCrosshairMove = (param: MouseEventParams<Time>) => {
+      if (!param.time || typeof param.time !== "string") {
+        setHoverIndex(null);
+        return;
+      }
+
+      const target = param.time;
+      const list = pointsRef.current;
+      const index = list.findIndex((point) => point.date === target);
+      setHoverIndex(index >= 0 ? index : null);
+    };
+
+    chart.subscribeCrosshairMove(handleCrosshairMove);
+    chartRef.current = chart;
+    lineRef.current = series;
+
+    const resizeObserver = new ResizeObserver(() => {
+      chart.applyOptions({ width: container.clientWidth });
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      resizeObserver.disconnect();
+      chart.unsubscribeCrosshairMove(handleCrosshairMove);
+      chart.remove();
+      chartRef.current = null;
+      lineRef.current = null;
+    };
+  }, [theme, code]);
+
+  useEffect(() => {
+    pointsRef.current = items;
+    const series = lineRef.current;
+    const chart = chartRef.current;
+
+    if (!series || !chart) {
+      return;
+    }
+
+    series.setData(
+      items.map((point) => ({
+        time: point.date as Time,
+        value: point.nav,
+      }))
+    );
+    chart.timeScale().fitContent();
+    setHoverIndex(null);
+  }, [items, theme]);
+
+  const activeIndex =
+    hoverIndex !== null && hoverIndex >= 0 && hoverIndex < items.length
+      ? hoverIndex
+      : items.length - 1;
+  const active = activeIndex >= 0 ? items[activeIndex] : null;
+  const previous = activeIndex > 0 ? items[activeIndex - 1] : null;
+  const computedChange =
+    active && previous && previous.nav !== 0
+      ? ((active.nav / previous.nav - 1) * 100)
+      : null;
+  const changePercent =
+    active?.changePercent !== null && active?.changePercent !== undefined
+      ? active.changePercent
+      : computedChange;
+
+  return (
+    <div className="candle-wrap intraday-wrap">
+      <div className="candle-legend">
+        <div className="legend-row">
+          <span className="legend-date">基金净值走势</span>
+          {active ? (
+            <>
+              <span>
+                日期 <b>{active.date}</b>
+              </span>
+              <span>
+                单位净值 <b>{formatNav(active.nav)}</b>
+              </span>
+              <span>
+                日涨跌{" "}
+                <b className={toneClass(changePercent)}>
+                  {formatPercent(changePercent)}
+                </b>
+              </span>
+              {active.accumulatedNav !== null && (
+                <span>
+                  累计净值 <b>{formatNav(active.accumulatedNav)}</b>
+                </span>
+              )}
+              {name && <span className="legend-muted">{name}</span>}
+            </>
+          ) : (
+            <span className="legend-empty">基金净值走势</span>
+          )}
+        </div>
+      </div>
+
+      <div className="chart-plot">
+        <div className="chart-canvas" ref={containerRef} />
+
+        {loading && <div className="chart-overlay">净值加载中...</div>}
+
+        {!loading && error && (
+          <div className="chart-overlay error">{error}</div>
+        )}
+
+        {!loading && !error && items.length === 0 && (
+          <div className="chart-overlay">暂无净值数据</div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
 import { stocks } from "stock-api";
+import { fetchFundQuote, fetchFundQuotes, isFundWatchCode } from "./funds";
 import { fetchTencentQuotes } from "./tencentQuote";
 
 export type KlinePeriod = "day" | "week" | "month";
@@ -37,6 +38,12 @@ export type Quote = {
   timestamp?: string | null;
   board?: string | null;
   currency?: string | null;
+  assetType?: "stock" | "fund";
+  fundCode?: string;
+  fundType?: string;
+  unitNav?: number;
+  accumulatedNav?: number;
+  navDate?: string;
 };
 
 export type KlineRow = {
@@ -66,7 +73,13 @@ export function normalizeStockCode(raw: string): string {
     .replace(/\s+/g, "");
 
   if (!value) {
-    throw new StockInputError("请输入股票代码，例如 SH510500、SZ000651");
+    throw new StockInputError(
+      "请输入股票或基金代码，例如 SH510500、SZ000651、OF000001"
+    );
+  }
+
+  if (/^OF\d{6}$/.test(value)) {
+    return value;
   }
 
   const prefixed = value.match(marketPattern);
@@ -135,6 +148,10 @@ function isValidQuote(stock: Quote | undefined): stock is Quote {
 }
 
 export async function fetchQuote(code: string): Promise<Quote> {
+  if (isFundWatchCode(code)) {
+    return fetchFundQuote(code);
+  }
+
   let stock: Quote | undefined | null;
 
   // 优先直连腾讯行情接口，可拿到完整盘口、成交与估值字段；失败再回退自动数据源
@@ -203,35 +220,39 @@ export async function fetchQuotesFast(
     return {};
   }
 
+  const fundCodes = codes.filter((code) => isFundWatchCode(code));
+  const stockCodes = codes.filter((code) => !isFundWatchCode(code));
   const found = new Map<string, Quote>();
 
-  try {
-    const batch = await fetchTencentQuotes(codes, 5000);
+  if (stockCodes.length > 0) {
+    try {
+      const batch = await fetchTencentQuotes(stockCodes, 5000);
 
-    for (const [code, stock] of Object.entries(batch)) {
-      if (stock && isValidQuote(stock)) {
-        found.set(code, {
-          ...stock,
-          code: stock.code,
-          name: stock.name,
-          now: stock.now,
-          low: stock.low,
-          high: stock.high,
-          percent: stock.percent,
-          yesterday: stock.yesterday,
-          source: stock.source || "tencent",
-        });
+      for (const [code, stock] of Object.entries(batch)) {
+        if (stock && isValidQuote(stock)) {
+          found.set(code, {
+            ...stock,
+            code: stock.code,
+            name: stock.name,
+            now: stock.now,
+            low: stock.low,
+            high: stock.high,
+            percent: stock.percent,
+            yesterday: stock.yesterday,
+            source: stock.source || "tencent",
+          });
+        }
       }
+    } catch {
+      // 腾讯批量接口失败时回退到自动数据源逐个获取
     }
-  } catch {
-    // 腾讯批量接口失败时回退到自动数据源逐个获取
   }
 
-  const missing = codes.filter((code) => !found.has(code));
+  const missing = stockCodes.filter((code) => !found.has(code));
   const fallback = missing.length > 0 ? await fetchQuotes(missing) : {};
   const result: Record<string, QuoteResult> = {};
 
-  for (const code of codes) {
+  for (const code of stockCodes) {
     const quote = found.get(code) ?? fallback[code]?.quote ?? null;
     result[code] = quote
       ? { quote, error: null }
@@ -239,6 +260,17 @@ export async function fetchQuotesFast(
           quote: null,
           error: fallback[code]?.error ?? "未找到该股票的行情数据",
         };
+  }
+
+  if (fundCodes.length > 0) {
+    const fundResults = await fetchFundQuotes(fundCodes);
+
+    for (const code of fundCodes) {
+      result[code] = fundResults[code] ?? {
+        quote: null,
+        error: "未找到该基金的净值数据",
+      };
+    }
   }
 
   return result;

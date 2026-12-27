@@ -209,7 +209,7 @@ export async function alertsRoutes(app: FastifyInstance): Promise<void> {
       );
 
       if (!watch.rows[0]) {
-        throw new StockInputError("请先将该股票加入自选列表");
+        throw new StockInputError("请先将该股票或基金加入自选列表");
       }
 
       const inserted = await query<{ id: number }>(

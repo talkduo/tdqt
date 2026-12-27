@@ -31,6 +31,35 @@ export type Quote = {
   timestamp?: string | null;
   board?: string | null;
   currency?: string | null;
+  assetType?: "stock" | "fund";
+  fundCode?: string;
+  fundType?: string;
+  unitNav?: number;
+  accumulatedNav?: number;
+  navDate?: string;
+};
+
+export type FundSearchItem = {
+  code: string;
+  fundCode: string;
+  name: string;
+  type: string;
+  market: "OF" | "SH" | "SZ";
+  exchangeTraded: boolean;
+};
+
+export type FundNavPoint = {
+  date: string;
+  nav: number;
+  accumulatedNav: number | null;
+  changePercent: number | null;
+};
+
+export type FundNavHistory = {
+  code: string;
+  fundCode: string;
+  name: string;
+  items: FundNavPoint[];
 };
 
 export type IntradayPoint = {
@@ -370,6 +399,30 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
+  },
+
+  searchFunds(keyword: string, limit = 20): Promise<{ items: FundSearchItem[] }> {
+    return request(
+      `/api/funds/search?q=${encodeURIComponent(keyword)}&limit=${limit}`
+    );
+  },
+
+  fundNav(
+    code: string,
+    range?: { from?: string; to?: string }
+  ): Promise<FundNavHistory> {
+    const params = new URLSearchParams();
+
+    if (range?.from) {
+      params.set("from", range.from);
+    }
+
+    if (range?.to) {
+      params.set("to", range.to);
+    }
+
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return request(`/api/funds/${encodeURIComponent(code)}/nav${suffix}`);
   },
 
   removeAlert(id: number): Promise<{ ok: boolean }> {
