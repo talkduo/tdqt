@@ -49,6 +49,65 @@ function splitStockCode(rawCode: string, market: string): { full: string; bare: 
   return { full: `${market}${bare}`, bare };
 }
 
+type StockDirectoryItem = {
+  code: string;
+  bareCode: string;
+  name: string;
+  market: string;
+  board: string;
+  boardLabel: string;
+  price: number | null;
+  percent: number | null;
+  exchangeTraded: boolean;
+};
+
+let stockDirectoryCache:
+  | { at: number; items: StockDirectoryItem[] }
+  | null = null;
+let stockDirectoryInflight: Promise<StockDirectoryItem[]> | null = null;
+
+async function loadStockDirectory(force = false): Promise<StockDirectoryItem[]> {
+  if (!force && stockDirectoryCache) {
+    return stockDirectoryCache.items;
+  }
+
+  if (stockDirectoryInflight) {
+    return stockDirectoryInflight;
+  }
+
+  stockDirectoryInflight = (async () => {
+    const snapshot = await getMarketSnapshot();
+    const items: StockDirectoryItem[] = snapshot.map((item) => {
+      const split = splitStockCode(item.code, item.market);
+      return {
+        code: split.full,
+        bareCode: split.bare,
+        name: item.name,
+        market: item.market,
+        board: item.board,
+        boardLabel: boardLabels[item.board] ?? item.board,
+        price: item.price,
+        percent: item.percent,
+        exchangeTraded: true,
+      };
+    });
+    stockDirectoryCache = { at: Date.now(), items };
+    return items;
+  })().finally(() => {
+    stockDirectoryInflight = null;
+  });
+
+  return stockDirectoryInflight;
+}
+
+export async function warmStockSearchCache(): Promise<void> {
+  try {
+    await loadStockDirectory(true);
+  } catch {
+    // 预热失败不影响服务，首次搜索时重试
+  }
+}
+
 export async function searchStocksByKeyword(
   rawKeyword: string,
   rawLimit = 20
@@ -72,15 +131,25 @@ export async function searchStocksByKeyword(
   const prefixMatch = keyword.match(/^(SH|SZ)(.*)$/);
   const marketFilter = prefixMatch ? prefixMatch[1] : "";
   const codeQuery = prefixMatch ? prefixMatch[2].trim() : keyword;
-  const snapshot = await getMarketSnapshot();
 
-  const scored = snapshot
+  let directory: StockDirectoryItem[];
+  if (stockDirectoryCache) {
+    directory = stockDirectoryCache.items;
+    // 过期后在后台刷新，避免下拉搜索被行情快照刷新阻塞
+    if (Date.now() - stockDirectoryCache.at > 10 * 60 * 1000) {
+      void loadStockDirectory(true).catch(() => undefined);
+    }
+  } else {
+    directory = await loadStockDirectory(true);
+  }
+
+  const scored = directory
     .filter((item) => {
       if (marketFilter && item.market !== marketFilter) return false;
       return true;
     })
     .map((item) => {
-      const code = splitStockCode(item.code, item.market).bare;
+      const code = item.bareCode;
       const name = item.name.toUpperCase();
       let score = 0;
 
@@ -100,27 +169,24 @@ export async function searchStocksByKeyword(
 
   scored.sort((left, right) => {
     if (right.score !== left.score) return right.score - left.score;
-    if (left.item.code.length !== right.item.code.length) {
-      return left.item.code.length - right.item.code.length;
+    if (left.item.bareCode.length !== right.item.bareCode.length) {
+      return left.item.bareCode.length - right.item.bareCode.length;
     }
-    return left.item.code.localeCompare(right.item.code);
+    return left.item.bareCode.localeCompare(right.item.bareCode);
   });
 
   return {
-    items: scored.slice(0, limit).map(({ item }) => {
-      const split = splitStockCode(item.code, item.market);
-      return {
-        code: split.full,
-        stockCode: split.bare,
-        name: item.name,
+    items: scored.slice(0, limit).map(({ item }) => ({
+      code: item.code,
+      stockCode: item.bareCode,
+      name: item.name,
       market: item.market,
       board: item.board,
-      boardLabel: boardLabels[item.board] ?? item.board,
-        price: item.price,
-        percent: item.percent,
-        exchangeTraded: true,
-      };
-    }),
+      boardLabel: item.boardLabel,
+      price: item.price,
+      percent: item.percent,
+      exchangeTraded: true,
+    })),
   };
 }
 

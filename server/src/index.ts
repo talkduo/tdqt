@@ -12,7 +12,7 @@ import { ensureFundDirectory } from "./funds";
 import { aiRoutes } from "./routes/ai";
 import { realtimeRoutes } from "./routes/realtime";
 import { alertsRoutes } from "./routes/alerts";
-import { stocksRoutes } from "./routes/stocks";
+import { stocksRoutes, warmStockSearchCache } from "./routes/stocks";
 import { fundsRoutes } from "./routes/funds";
 import { watchlistRoutes } from "./routes/watchlist";
 import { StockInputError, StockUpstreamError } from "./stocks";
@@ -60,6 +60,9 @@ async function main(): Promise<void> {
   void ensureFundDirectory().catch(() => {
     // 启动时基金目录拉取失败不阻塞行情服务，稍后检索时重试
   });
+
+  // 启动时预热股票目录缓存，避免首次输入代码时股票联想明显晚于基金
+  void warmStockSearchCache();
 
   realtimeHub.start();
 
