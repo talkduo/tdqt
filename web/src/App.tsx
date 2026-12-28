@@ -5,6 +5,7 @@ import {
   type AlertDirection,
   type AlertRule,
   type FundSearchItem,
+  type StockSearchItem,
   type Kline,
   type Quote,
   type QuotesStreamPayload,
@@ -419,6 +420,7 @@ export default function App() {
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
   const [showOrderBook, setShowOrderBook] = useState(getInitialShowOrderBook);
   const [fundSuggestions, setFundSuggestions] = useState<FundSearchItem[]>([]);
+  const [stockSuggestions, setStockSuggestions] = useState<StockSearchItem[]>([]);
   const [sessionSplit, setSessionSplit] = useState(true);
   const [showBreakData, setShowBreakData] = useState(true);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -872,6 +874,7 @@ export default function App() {
     setAdding(true);
     setAddError(null);
     setFundSuggestions([]);
+    setStockSuggestions([]);
 
     try {
       const response = await api.addWatch(code);
@@ -906,8 +909,9 @@ export default function App() {
   useEffect(() => {
     const keyword = addCode.trim();
 
-    if (!keyword || keyword.toUpperCase().startsWith("OF")) {
+    if (!keyword) {
       setFundSuggestions([]);
+      setStockSuggestions([]);
       return;
     }
 
@@ -923,6 +927,19 @@ export default function App() {
         .catch(() => {
           if (!cancelled) {
             setFundSuggestions([]);
+          }
+        });
+
+      api
+        .searchStocks(keyword, 12)
+        .then((response) => {
+          if (!cancelled) {
+            setStockSuggestions(response.items);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setStockSuggestions([]);
           }
         });
     }, 220);
@@ -1312,36 +1329,63 @@ export default function App() {
                     setAddError(null);
                   }
                 }}
-                placeholder="代码或基金名称，如 SH510500、OF000001"
+                placeholder="代码或名称，如 600519、SZ000001、OF000001"
                 autoComplete="off"
                 spellCheck={false}
                 aria-label="股票或基金代码"
                 onBlur={() => {
-                  window.setTimeout(() => setFundSuggestions([]), 120);
+                  window.setTimeout(() => {
+                    setFundSuggestions([]);
+                    setStockSuggestions([]);
+                  }, 120);
                 }}
               />
               <button type="submit" className="btn primary" disabled={adding}>
                 {adding ? "添加中" : "添加"}
               </button>
             </form>
-            {fundSuggestions.length > 0 && (
-              <div className="fund-suggest" role="listbox" aria-label="基金搜索结果">
-                <div className="fund-suggest-head">基金</div>
-                {fundSuggestions.map((item) => (
-                  <button
-                    key={item.code}
-                    type="button"
-                    className="fund-suggest-item"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => void addWatchByCode(item.code)}
-                  >
-                    <span className="fund-suggest-code">{item.fundCode}</span>
-                    <span className="fund-suggest-name">{item.name}</span>
-                    <span className="fund-suggest-type">
-                      {item.exchangeTraded ? "场内" : "场外"} · {item.type}
-                    </span>
-                  </button>
-                ))}
+            {(stockSuggestions.length > 0 || fundSuggestions.length > 0) && (
+              <div className="fund-suggest" role="listbox" aria-label="股票和基金搜索结果">
+                {stockSuggestions.length > 0 && (
+                  <>
+                    <div className="fund-suggest-head">股票</div>
+                    {stockSuggestions.map((item) => (
+                      <button
+                        key={`stock-${item.code}`}
+                        type="button"
+                        className="fund-suggest-item"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void addWatchByCode(item.code)}
+                      >
+                        <span className="fund-suggest-code">{item.stockCode}</span>
+                        <span className="fund-suggest-name">{item.name}</span>
+                        <span className="fund-suggest-type">
+                          {item.market === "SH" ? "沪" : "深"} · {item.boardLabel}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {fundSuggestions.length > 0 && (
+                  <>
+                    <div className="fund-suggest-head">基金</div>
+                    {fundSuggestions.map((item) => (
+                      <button
+                        key={`fund-${item.code}`}
+                        type="button"
+                        className="fund-suggest-item"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void addWatchByCode(item.code)}
+                      >
+                        <span className="fund-suggest-code">{item.fundCode}</span>
+                        <span className="fund-suggest-name">{item.name}</span>
+                        <span className="fund-suggest-type">
+                          {item.exchangeTraded ? "场内" : "场外"} · {item.type}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
               </div>
             )}
           </div>

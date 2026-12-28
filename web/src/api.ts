@@ -42,6 +42,18 @@ export type Quote = {
   tenThousandYield?: number;
 };
 
+export type StockSearchItem = {
+  code: string;
+  stockCode: string;
+  name: string;
+  market: "SH" | "SZ";
+  board: string;
+  boardLabel: string;
+  price: number | null;
+  percent: number | null;
+  exchangeTraded: boolean;
+};
+
 export type FundSearchItem = {
   code: string;
   fundCode: string;
@@ -409,6 +421,12 @@ export const api = {
   searchFunds(keyword: string, limit = 20): Promise<{ items: FundSearchItem[] }> {
     return request(
       `/api/funds/search?q=${encodeURIComponent(keyword)}&limit=${limit}`
+    );
+  },
+
+  searchStocks(keyword: string, limit = 20): Promise<{ items: StockSearchItem[] }> {
+    return request(
+      `/api/stocks/search?q=${encodeURIComponent(keyword)}&limit=${limit}`
     );
   },
 

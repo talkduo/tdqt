@@ -18,6 +18,7 @@ import {
 } from "lightweight-charts";
 
 import type { Kline, Quote } from "./api";
+import { formatAxisTime, formatCrosshairTime } from "./chartTime";
 
 type Theme = "light" | "dark";
 
@@ -95,40 +96,7 @@ const chartPalettes = {
 } as const;
 
 function timeToDateText(time: Time): string {
-  if (typeof time === "string") {
-    return time;
-  }
-
-  if (typeof time === "number") {
-    return new Date(time * 1000).toISOString().slice(0, 10);
-  }
-
-  return `${time.year}-${String(time.month).padStart(2, "0")}-${String(
-    time.day
-  ).padStart(2, "0")}`;
-}
-
-function formatTickMark(time: Time, tickMarkType: TickMarkType): string {
-  const date = timeToDateText(time);
-  const [year, month, day] = date.split("-");
-
-  if (!year || !month) {
-    return date;
-  }
-
-  if (tickMarkType === TickMarkType.Year) {
-    return `${year}年`;
-  }
-
-  if (tickMarkType === TickMarkType.Month) {
-    return `${year}-${month}`;
-  }
-
-  if (tickMarkType === TickMarkType.DayOfMonth) {
-    return `${month}-${day ?? ""}`;
-  }
-
-  return date;
+  return formatCrosshairTime(time);
 }
 
 const defaultBarSpacing = 8;
@@ -421,7 +389,7 @@ export function CandleChart({
         rightOffset: 3,
         lockVisibleTimeRangeOnResize: true,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
-          formatTickMark(time, tickMarkType),
+          formatAxisTime(time, tickMarkType),
       },
       localization: {
         locale: "zh-CN",

@@ -5,6 +5,7 @@ import {
   createChart,
   LineSeries,
   LineStyle,
+  TickMarkType,
   type IChartApi,
   type ISeriesApi,
   type MouseEventParams,
@@ -12,6 +13,7 @@ import {
 } from "lightweight-charts";
 
 import { api, type FundNavPoint } from "./api";
+import { formatAxisTime, formatCrosshairTime } from "./chartTime";
 
 type Theme = "light" | "dark";
 
@@ -160,8 +162,12 @@ export function FundChart({ code, from, to, theme }: Props) {
         borderColor: palette.border,
         rightOffset: 2,
         timeVisible: false,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatAxisTime(time, tickMarkType),
       },
       localization: {
+        locale: "zh-CN",
+        timeFormatter: (time: Time) => formatCrosshairTime(time),
         priceFormatter: (price: number) => price.toFixed(4),
       },
     });
