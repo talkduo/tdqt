@@ -419,6 +419,74 @@ function matchFundBroadPlan(query: string): WorkflowTemplateMatch | null {
   };
 }
 
+function matchStockStablePlan(query: string): WorkflowTemplateMatch | null {
+  if (/基金/.test(query)) return null;
+  if (!/(?:股票|板块)/.test(query)) return null;
+  if (!/(?:稳定|稳健)/.test(query)) return null;
+  if (!/(?:涨幅|上涨|增长|收益)/.test(query)) return null;
+  if (!/(?:过去|近|最近|一年|1年|半年|个月)/.test(query)) return null;
+
+  const requestedLimit = parseOutputLimit(query);
+  const limit = Math.min(200, Math.max(1, requestedLimit ?? 20));
+  const args: Record<string, unknown> = {
+    excludeSt: !/(?:包含|包括|不排除)\s*ST/i.test(query),
+    lookbackDays: 365,
+    return1yMin: 0,
+    positiveMonthsRatioMin: 0.5,
+    sortBy: "stabilityScore",
+    sortOrder: "desc",
+    limit,
+  };
+
+  if (/创新板块|创新板/.test(query)) args.board = "chinext,star";
+  else if (/创业板/.test(query)) args.board = "chinext";
+  else if (/科创板/.test(query)) args.board = "star";
+  else if (/主板/.test(query)) args.board = "main";
+
+  const priceRange = query.match(
+    /(?:价格|股价|单价|价位)(?:在|处于|介于)?\s*(\d+(?:\.\d+)?)\s*(?:元)?\s*(?:到|至|~|-|—)\s*(\d+(?:\.\d+)?)\s*元?/
+  );
+  if (priceRange) {
+    args.priceMin = num(priceRange[1]);
+    args.priceMax = num(priceRange[2]);
+  }
+
+  const yearMatch = query.match(/(?:过去|近|最近)\s*(\d+)\s*年/);
+  const monthMatch = query.match(/(?:过去|近|最近)\s*(\d+)\s*个?月/);
+  if (/半年/.test(query)) args.lookbackDays = 183;
+  else if (yearMatch) args.lookbackDays = Math.min(1095, Math.max(30, (num(yearMatch[1]) ?? 1) * 365));
+  else if (monthMatch) args.lookbackDays = Math.min(1095, Math.max(30, (num(monthMatch[1]) ?? 6) * 30));
+
+  const ddMatch = query.match(/最大回撤[^，。；;]{0,8}?(?:不超过|小于|低于|<=|<)\s*(\d+(?:\.\d+)?)\s*%/);
+  if (ddMatch) args.maxDrawdown1yMax = num(ddMatch[1]);
+  const volMatch = query.match(/(?:波动率|年化波动)[^，。；;]{0,8}?(?:不超过|小于|低于|<=|<)\s*(\d+(?:\.\d+)?)\s*%/);
+  if (volMatch) args.volatility1yMax = num(volMatch[1]);
+  const posMonthsMatch = query.match(/上涨月份(?:占比)?[^，。；;]{0,8}?(?:不低于|大于|>=|>)\s*(\d+(?:\.\d+)?)\s*%/);
+  if (posMonthsMatch) {
+    const value = num(posMonthsMatch[1]) ?? 50;
+    args.positiveMonthsRatioMin = value > 1 ? value / 100 : value;
+  }
+
+  return {
+    id: "stock_stable",
+    name: "股票近1年涨幅稳定性筛选",
+    plan: {
+      version: 1,
+      template: "stock_stable",
+      variables: {},
+      steps: [
+        {
+          id: "stocks",
+          op: "screen_stable_stocks",
+          description: "读取近1年日K线计算涨幅稳定性并排序",
+          args,
+        },
+      ],
+      output: { from: "stocks", limit },
+    },
+  };
+}
+
 function matchStockPriceLevelsPlan(query: string): WorkflowTemplateMatch | null {
   if (!/(?:日K|日k|日K线|历史价格|K线)/.test(query)) {
     return null;
@@ -602,6 +670,7 @@ export function matchWorkflowTemplate(query: string): WorkflowTemplateMatch | nu
     matchFundStablePlan(text) ??
     matchFundYearHighPlan(text) ??
     matchFundBroadPlan(text) ??
+    matchStockStablePlan(text) ??
     matchStockPriceLevelsPlan(text) ??
     matchStockScreenPlan(text)
   );
@@ -612,6 +681,7 @@ export const workflowTemplateCatalog = [
   "fund_stable：基金过去N周/月稳定盈利、上涨天数、近期最大回撤筛选",
   "fund_year_high：按最新净值与过去N年历史最高净值筛选基金",
   "fund_broad：基金类型/净值/成立年限/收益范围条件筛选",
+  "stock_stable：股票近1年涨幅稳定性筛选（基于真实日K线计算涨幅、上涨月份、回撤、波动率、稳定评分）",
   "stock_price_levels：股票近N个月日K历史价格集合匹配",
   "stock_screen：股票涨幅/换手率/市盈率/市值/ST等快照筛选",
 ];

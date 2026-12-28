@@ -32,6 +32,10 @@ import {
   saveCodeTemplate,
 } from "./workflow/codeTemplates";
 import { planWorkflowWithAi } from "./workflow/planner";
+import {
+  screenStableStocks,
+  type StableStockHooks,
+} from "./stockStability";
 import { matchWorkflowTemplate } from "./workflow/templates";
 import type {
   WorkflowPlan,
@@ -801,6 +805,31 @@ export const aiTools: ToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "screen_stable_stocks",
+      description:
+        "基于近1年真实日K线（前复权）计算股票涨幅稳定性并筛选：统计近1年涨幅、上涨月份占比、上涨天数占比、最大回撤、年化波动率和稳定评分，按稳定评分排序。用于“过去1年涨幅比较稳定”“稳健上涨”等需求；创新板块映射为创业板+科创板。",
+      parameters: {
+        type: "object",
+        properties: {
+          ...filterProperties,
+          lookbackDays: { type: "integer", description: "统计天数，默认 365（过去1年）" },
+          return1yMin: { type: "number", description: "近1年涨幅下限（%）" },
+          return1yMax: { type: "number", description: "近1年涨幅上限（%）" },
+          positiveMonthsRatioMin: { type: "number", description: "上涨月份占比下限，0-1 小数或百分数，如 0.6 或 60" },
+          maxDrawdown1yMax: { type: "number", description: "近1年最大回撤上限（%）" },
+          upDaysRatioMin: { type: "number", description: "上涨天数占比下限（0-1 或百分数）" },
+          volatility1yMax: { type: "number", description: "近1年年化波动率上限（%）" },
+          scanLimit: { type: "integer", description: "最多分析候选数，默认 500" },
+          sortBy: { type: "string", enum: ["stabilityScore", "return1y", "maxDrawdown1y", "percent"], description: "排序字段，默认 stabilityScore（稳定评分）" },
+          sortOrder: { type: "string", enum: ["asc", "desc"] },
+          limit: { type: "integer", description: "返回条数，默认 20，最大 200" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "match_price_levels",
       description:
         "按条件选出一批候选股票后，逐只读取近 N 个月日 K 线（前复权开/高/低/收），检查历史价格中是否存在指定价格集合，例如 {9.143, 9.168}。用于检索价格历史中包含某些特定价位的股票。默认容差 0.005（兼容 A 股 0.01 元最小变动价位与三位小数价位）；用户未要求放宽时不要反复放宽容差重试，严格匹配为 0 时直接如实报告。",
@@ -1358,7 +1387,11 @@ async function executeTool(
   name: string,
   args: Record<string, unknown>,
   chartCtx?: ChartRuntime,
-  toolHooks?: { match?: MatchExecutionHooks; fund?: FundScreenHooks }
+  toolHooks?: {
+    match?: MatchExecutionHooks;
+    fund?: FundScreenHooks;
+    stable?: StableStockHooks;
+  }
 ): Promise<ToolExecution> {
   if (name === "screen_stocks") {
     const result = await screenStocks(extractScreenArgs(args));
@@ -1372,6 +1405,24 @@ async function executeTool(
         items: result.items.map(compactSnapshot),
       },
       summary: `筛选命中 ${result.total} 只，返回 ${result.items.length} 只`,
+    };
+  }
+
+  if (name === "screen_stable_stocks") {
+    const result = await screenStableStocks(args, toolHooks?.stable);
+    const market = await getMarketStatus();
+    return {
+      result: {
+        total: result.total,
+        checked: result.checked,
+        failedCount: result.failedCount,
+        updatedAt: result.updatedAt,
+        dataDate: market.latestTradingDate,
+        marketPhase: market.phase,
+        filters: result.filters,
+        items: result.items,
+      },
+      summary: `稳定分析 ${result.checked} 只候选，命中 ${result.total} 只，返回 ${result.items.length} 只`,
     };
   }
 
@@ -1671,7 +1722,10 @@ function collectToolItems(
 
   const record = result as Record<string, unknown>;
 
-  if (toolName === "screen_stocks" && Array.isArray(record.items)) {
+  if (
+    (toolName === "screen_stocks" || toolName === "screen_stable_stocks") &&
+    Array.isArray(record.items)
+  ) {
     for (const raw of record.items as Array<Record<string, unknown>>) {
       const code = typeof raw.code === "string" ? raw.code : "";
 
@@ -1689,6 +1743,7 @@ function collectToolItems(
             price: numArg(raw.price) ?? null,
             percent: numArg(raw.percent) ?? null,
             change60d: numArg(raw.change60d) ?? null,
+            note: strArg(raw.note),
           })
         );
       }
@@ -1859,7 +1914,8 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 12. 用户要求完整清单或宽泛条件（如单位净值低于1元、0.1-0.9元、某一类型全部基金）时，必须将 screen_funds 的 limit 设为 5000 以返回全部匹配项，不得只取前100只示例；回答中说明匹配总数、单位净值范围和筛选口径，完整列表已在检索页展示。但用户明确要求“超过N条只列M条/最多M条/只列M条”时必须传 limit=M，仍完整执行筛选但仅输出 M 条，并在回答中说明总命中数与仅列条数。
 13. 单位净值严格边界：低于/小于 X 元使用 navBelow=X，高于/大于 X 元使用 navAbove=X，X 到 Y 元区间使用 navMin/navMax。“低于1元”必须传 navBelow=1，不能传 navMax=1，避免净值恰好等于1元的货币基金混入。
 14. 历史最大回撤/回撤修复/低位查询：必须使用 screen_funds 的历史回撤参数，禁止设置 stableDays（那会变成近期稳定盈利分析，稳定分析里的 maxDrawdown 只是近N日回撤，不能当作历史最大回撤）。参数映射：“最大回撤/回撤指数/撤回指数达到、超过、大于、X%以上、X%朝上”统一传 histMaxDrawdownMin=X，并传 drawdownYears（默认近3年，用户说成立以来传 0）；“回撤修复尚未完成/未修复/未爬升”传 unrepairedOnly=true；“处于回撤后的低位区间/回撤后未爬升”传 lowPositionMax=20（当前净值较回撤低点反弹不超过20%，可按语境调整），可配合 currentDrawdownMin；“成立满3年/存在3年”传 minAgeYears=3；“最新单位净值低于1元”传 navBelow=1；“如果超出N条则只列出M条/最多M条”传 limit=M。回答必须列出历史最大回撤、回撤区间日期、当前距峰值回撤、较低点反弹幅度、是否修复和最新净值日期，说明口径是近 drawdownYears 年历史净值口径；不得用近10日回撤数值冒充历史最大回撤。
-15. 历史最高净值筛选（如“单位净值<=1，过去一年曾达到1.5以上”）：必须使用 screen_funds 的 highYears / high1yMin / high1yMax 参数，禁止使用 code 代码模板猜测行内不存在的 navHigh1y 等字段；最新净值条件用 navMax（<=、不超过）或 navBelow（严格小于）。用户说“找N个/要N只”时 limit=N。回答需说明区间最高净值、最高净值日期、最新净值与日期。`;
+15. 历史最高净值筛选（如“单位净值<=1，过去一年曾达到1.5以上”）：必须使用 screen_funds 的 highYears / high1yMin / high1yMax 参数，禁止使用 code 代码模板猜测行内不存在的 navHigh1y 等字段；最新净值条件用 navMax（<=、不超过）或 navBelow（严格小于）。用户说“找N个/要N只”时 limit=N。回答需说明区间最高净值、最高净值日期、最新净值与日期。
+16. 股票“过去1年涨幅比较稳定/稳健上涨”必须使用 screen_stable_stocks，由工具读取真实近1年日K线计算 return1y、positiveMonthsRatio、upDaysRatio、maxDrawdown1y、volatility1y、stabilityScore；禁止用 code 模板猜测 return1y/volatility1y 等不存在的快照字段，也不得回退为按当日涨幅 percent 排序。“创新板块/创新板”传 board="chinext,star"（创业板+科创板）；排除 ST 传 excludeSt=true；“价格在5-8元”传 priceMin=5、priceMax=8；“找20个/要20只”传 limit=20；默认 sortBy="stabilityScore"、return1yMin=0。回答必须给出近1年涨幅、上涨月份占比、最大回撤、波动率与稳定评分口径。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
   if (/(?:基金|净值)/.test(userQuery)) {
@@ -2142,6 +2198,7 @@ async function runAiSearchLegacy(
 
 const workflowToolOps = [
   "screen_stocks",
+  "screen_stable_stocks",
   "match_price_levels",
   "screen_funds",
   "get_fund_quote",
@@ -2285,6 +2342,12 @@ function summarizeWorkflowRows(
     "recoveryFromTrough",
     "high1y",
     "highNav",
+    "return1y",
+    "positiveMonthsRatio",
+    "maxDrawdown1y",
+    "volatility1y",
+    "upDaysRatio",
+    "stabilityScore",
   ];
   const numericStats: Record<string, { min: number; max: number; avg: number }> = {};
 
@@ -2312,7 +2375,11 @@ function summarizeWorkflowRows(
     "code", "assetCode", "market", "name", "type", "category",
     "price", "nav", "percent", "dayPercent", "change60d", "return1m",
     "return1y", "note", "date", "latestDate", "histMaxDrawdown",
-    "currentDrawdown", "recoveryFromTrough", "repaired", "matchedLevels",
+    "currentDrawdown", "recoveryFromTrough", "repaired",
+    "high1y", "highNav", "highDate", "highYears",
+    "positiveMonths", "totalMonths", "positiveMonthsRatio",
+    "upDaysRatio", "maxDrawdown1y", "volatility1y", "stabilityScore",
+    "stabilityPass", "matchedLevels",
   ];
   const sampleRows = result.rows.slice(0, 12).map((row) => {
     const item: WorkflowRow = {};
@@ -2370,7 +2437,8 @@ const workflowAnswerSystemPrompt = `你是 TDQT 的检索结果总结助手。�
 2. 结合前几条代表样本给出简洁观察，不要声称摘要里没有的细节，不要给出投资建议。
 3. 如果匹配数量较多，说明完整结果已在检索结果列表中保留，不要只按样本数量回答；若用户要求“超出N条只列M条”且工作流 limit=M，必须说明总命中数以及按用户要求仅列出前 M 条。
 4. 如果结果为空，直接说明未找到，并指出当前执行的条件；不要编造结果。
-5. 回答控制在 300 字以内，中文简洁表达。`;
+5. 回答控制在 300 字以内，中文简洁表达。
+6. 如果匹配数量少于用户要求（例如要求找20个但只命中2个），必须明确说明满足真实条件的数量不足，不要凑数或放宽标准；若样本中 stabilityPass 为 false，说明这些标的虽满足基础筛选但稳定性未达标（如最大回撤/波动率过高），严格稳定标准下应为0只，并给出具体指标。`;
 
 async function runAiSearchWorkflow(
   settings: AiSettings,
@@ -2482,9 +2550,29 @@ async function runAiSearchWorkflow(
             }
           : undefined;
 
+      const stableHooks: StableStockHooks | undefined =
+        op === "screen_stable_stocks"
+          ? {
+              signal: progress?.signal,
+              onStart: (candidateCount) => {
+                progress?.onStage?.(
+                  `正在基于近1年日K线分析 ${candidateCount} 只候选股票的涨幅稳定性...`
+                );
+              },
+              onProgress: (checked, totalCount, matched) => {
+                if (checked === totalCount || checked % 10 === 0) {
+                  progress?.onStage?.(
+                    `稳定分析 ${checked}/${totalCount}，已命中 ${matched} 只`
+                  );
+                }
+              },
+            }
+          : undefined;
+
       const execution = await executeTool(op, args, undefined, {
         match: matchHooks,
         fund: fundHooks,
+        stable: stableHooks,
       });
       const raw = execution.result;
       let rows: WorkflowRow[] = [];
