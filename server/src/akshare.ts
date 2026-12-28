@@ -103,11 +103,16 @@ function handleLine(line: string): void {
 
 function startWorker(): ChildProcessWithoutNullStreams | null {
   const script = resolveWorkerScript();
-  const python = process.env.TDQT_PYTHON || process.env.PYTHON || "python3";
+  const python =
+    process.env.TDQT_PYTHON ||
+    process.env.PYTHON ||
+    (process.platform === "win32" ? "python" : "python3");
   const pythonLib = resolvePythonLib();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONUNBUFFERED: "1",
+    PYTHONUTF8: "1",
+    PYTHONIOENCODING: "utf-8",
   };
 
   if (pythonLib) {
