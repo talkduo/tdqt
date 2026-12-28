@@ -83,7 +83,9 @@ export function ChartChat({ context, onClose, onCollapsedChange }: ChartChatProp
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const contextKey = `${context.code}|${context.period}|${context.from}|${context.to}`;
+  // 同一股票/基金的任意周期、任意时间范围共用同一会话
+  const assetCode = context.code.trim().toUpperCase();
+  const contextKey = `asset:${assetCode}`;
   const contextKeyRef = useRef(contextKey);
   const requestVersionRef = useRef(0);
 
