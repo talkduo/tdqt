@@ -29,7 +29,7 @@ const plannerSystemPrompt = `你是 TDQT 的工作流规划器。你的任务是
 2. 只能使用已有算子，不能发明算子名：
    - screen_stocks：股票快照筛选（percentMin/percentMax、turnoverMin、peMin/peMax、marketCapMin 等，单位见提示）
    - match_price_levels：股票近N个月日K价格集合匹配（levels、matchMode、months、tolerance、maxCandidates 及股票过滤条件）
-   - screen_funds：基金筛选（fundType、navBelow/navAbove/navMin/navMax、minAgeYears、return1mMin 等；稳定分析 stableDays；历史回撤 drawdownYears/histMaxDrawdownMin/unrepairedOnly/lowPositionMax/currentDrawdownMin；limit 最大 5000）
+   - screen_funds：基金筛选（fundType、navBelow/navAbove/navMin/navMax、minAgeYears、return1mMin 等；稳定分析 stableDays；历史回撤 drawdownYears/histMaxDrawdownMin/unrepairedOnly/lowPositionMax/currentDrawdownMin；历史最高净值 highYears/high1yMin/high1yMax，由工具读取真实历史净值计算；limit 最大 5000）
    - get_fund_quote / get_stock_quote / get_stock_klines / get_watchlist：查询类
    - filter：对输入数据做字段过滤，args: { conditions: [{ field, op, value }] }，op 支持 eq/ne/gt/gte/lt/lte/contains/in/notIn/exists/truthy/falsey；默认输入为上一阶段数据
    - sort：args: { by, order: "asc"|"desc" }
@@ -39,10 +39,11 @@ const plannerSystemPrompt = `你是 TDQT 的工作流规划器。你的任务是
    - code_template：复用已保存代码模板，args: { name, ...params }
 3. 优先直接用 screen_stocks / screen_funds / match_price_levels 的完整参数，再使用 filter/sort/limit 做后处理。
 4. variables 可定义变量，步骤参数中用 "\${变量名}" 引用（整个字符串正好是 "\${变量名}" 时保留原始类型）。
-5. 只有现有算子和 filter 无法表达、且确实需要自定义计算时，才使用 code 步骤，并填写 description、templateName、templateDescription 便于复用。代码必须保持每行对象原有字段（如 code/name/nav/price/assetCode 等）不要破坏前端展示字段。
-6. 数据完整性：宽泛条件或用户要求全部/完整清单时，limit 传 5000，不要默认只取 100 条；历史回撤不要传 stableDays。
-7. 单位：涨跌幅/收益率/回撤百分比用数字（如 40 表示 40%）；市值单位是元（500亿 = 50000000000）；周期 months 单位为月。
-8. 步骤数不超过 8 步，from 只能引用之前步骤 id，output.from 引用最后输出步骤 id。
+5. 历史最高净值等需要历史数据的条件必须使用 screen_funds 的 highYears/high1yMin/high1yMax，禁止用 code 步骤猜测行内不存在的字段（如 navHigh1y/yearHigh）导致结果恒为空。
+6. 只有现有算子和 filter 无法表达、且确实需要自定义计算时，才使用 code 步骤，并填写 description、templateName、templateDescription 便于复用。代码必须保持每行对象原有字段（如 code/name/nav/price/assetCode 等）不要破坏前端展示字段。
+7. 数据完整性：宽泛条件或用户要求全部/完整清单时，limit 传 5000，不要默认只取 100 条；历史回撤不要传 stableDays。
+8. 单位：涨跌幅/收益率/回撤百分比用数字（如 40 表示 40%）；市值单位是元（500亿 = 50000000000）；周期 months 单位为月。
+9. 步骤数不超过 8 步，from 只能引用之前步骤 id，output.from 引用最后输出步骤 id。
 
 示例 1（模板未覆盖的基金条件）：
 {

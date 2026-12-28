@@ -48,12 +48,28 @@ function parseNavBounds(query: string, strict: boolean): Record<string, unknown>
     return args;
   }
 
+  const prefix = "(?:单位净值|单位价格|单位单价|净值|单价|价格)";
+  const leMatch = query.match(
+    new RegExp(`${prefix}[^，。；;]{0,12}?(?:<=|≤|不超过|不高于|不大于|低于|小于|不足|少于)\\s*(\\d+(?:\\.\\d+)?)\\s*元?`)
+  );
+  if (leMatch && /(?:<=|≤|不超过|不高于|不大于)/.test(leMatch[0])) {
+    args.navMax = num(leMatch[1]);
+    return args;
+  }
+  const geMatch = query.match(
+    new RegExp(`${prefix}[^，。；;]{0,12}?(?:>=|≥|不低于|不少于|高于|大于|超过)\\s*(\\d+(?:\\.\\d+)?)\\s*元?`)
+  );
+  if (geMatch && /(?:>=|≥|不低于|不少于)/.test(geMatch[0])) {
+    args.navMin = num(geMatch[1]);
+    return args;
+  }
+
   const belowRegexes = [
-    /(?:单位净值|净值|单位价格|价格)[^，。；;]{0,12}?(?:低于|小于|不足|少于)\s*(\d+(?:\.\d+)?)\s*元?/,
+    /(?:单位净值|单位价格|单位单价|净值|单价|价格)[^，。；;]{0,12}?(?:低于|小于|不足|少于|<(?!=))\s*(\d+(?:\.\d+)?)\s*元?/,
     /(?:低于|小于|不足|少于)\s*(\d+(?:\.\d+)?)\s*元/,
   ];
   const aboveRegexes = [
-    /(?:单位净值|净值|单位价格|价格)[^，。；;]{0,12}?(?:高于|大于|超过)\s*(\d+(?:\.\d+)?)\s*元?/,
+    /(?:单位净值|单位价格|单位单价|净值|单价|价格)[^，。；;]{0,12}?(?:高于|大于|超过|>(?!=))\s*(\d+(?:\.\d+)?)\s*元?/,
     /(?:高于|大于|超过)\s*(\d+(?:\.\d+)?)\s*元/,
   ];
 
@@ -110,6 +126,14 @@ function parseOutputLimit(query: string): number | undefined {
   );
   if (direct) {
     const value = num(direct[1]);
+    if (value !== undefined) return Math.min(5000, Math.max(1, Math.floor(value)));
+  }
+
+  const leadingCount = query.match(
+    /(?:^|[，,。；;\s])(?:找|要|给我找|帮我找|列出?|选出?|筛选出?)\s*(\d+)\s*(?:个|只|条)/
+  );
+  if (leadingCount) {
+    const value = num(leadingCount[1]);
     if (value !== undefined) return Math.min(5000, Math.max(1, Math.floor(value)));
   }
 
@@ -248,6 +272,68 @@ function matchFundStablePlan(query: string): WorkflowTemplateMatch | null {
           id: "funds",
           op: "screen_funds",
           description: `基金近 ${String(args.stableDays)} 个交易日稳定盈利分析`,
+          args,
+        },
+      ],
+      output: { from: "funds", limit: requestedLimit ?? 5000 },
+    },
+  };
+}
+
+function matchFundYearHighPlan(query: string): WorkflowTemplateMatch | null {
+  if (!/基金/.test(query) || !/(?:一年|近一年|近1年|过去一年|1年)/.test(query)) {
+    return null;
+  }
+  if (!/(?:最高|曾达到|曾到|达到|超过|高于|不低于|高点)/.test(query)) {
+    return null;
+  }
+
+  const thresholdPatterns = [
+    /(?:过去|近)?\s*(?:一|1)\s*年[^，。；;]{0,14}?(?:最高(?:值|净值)?|高点|曾达到|曾到|达到|超过|大于|高于|不低于|>=)[^0-9]{0,8}?(\d+(?:\.\d+)?)\s*元?(?:以上|朝上|及以上|\+)?/,
+    /(?:过去|近)?\s*(?:一|1)\s*年[^，。；;]{0,14}?(\d+(?:\.\d+)?)\s*元?\s*(?:以上|朝上|及以上|\+)/,
+  ];
+  let threshold: number | undefined;
+  for (const pattern of thresholdPatterns) {
+    const match = query.match(pattern);
+    if (match) {
+      threshold = num(match[1]);
+      if (threshold !== undefined) break;
+    }
+  }
+  if (threshold === undefined) {
+    return null;
+  }
+
+  const requestedLimit = parseOutputLimit(query);
+  const conditionalLimit = /(?:超出|超过|多于)\s*\d+\s*条/.test(query);
+  const args: Record<string, unknown> = {
+    highYears: 1,
+    high1yMin: threshold,
+    limit: requestedLimit ?? 5000,
+    sortBy: "high1y",
+    sortOrder: "desc",
+    ...(requestedLimit !== undefined && !conditionalLimit
+      ? { earlyStopAtLimit: true }
+      : {}),
+  };
+  const fundType = parseFundType(query);
+  if (fundType) args.fundType = fundType;
+  const minAge = parseMinAgeYears(query);
+  if (minAge !== undefined) args.minAgeYears = minAge;
+  Object.assign(args, parseNavBounds(query, true));
+
+  return {
+    id: "fund_year_high",
+    name: "基金基于历史最高净值条件筛选",
+    plan: {
+      version: 1,
+      template: "fund_year_high",
+      variables: {},
+      steps: [
+        {
+          id: "funds",
+          op: "screen_funds",
+          description: "按最新净值与近一年最高净值筛选",
           args,
         },
       ],
@@ -514,6 +600,7 @@ export function matchWorkflowTemplate(query: string): WorkflowTemplateMatch | nu
   return (
     matchFundDrawdownPlan(text) ??
     matchFundStablePlan(text) ??
+    matchFundYearHighPlan(text) ??
     matchFundBroadPlan(text) ??
     matchStockPriceLevelsPlan(text) ??
     matchStockScreenPlan(text)
@@ -523,6 +610,7 @@ export function matchWorkflowTemplate(query: string): WorkflowTemplateMatch | nu
 export const workflowTemplateCatalog = [
   "fund_drawdown：基金最大回撤、回撤修复、低位、低净值、成立年限等条件筛选",
   "fund_stable：基金过去N周/月稳定盈利、上涨天数、近期最大回撤筛选",
+  "fund_year_high：按最新净值与过去N年历史最高净值筛选基金",
   "fund_broad：基金类型/净值/成立年限/收益范围条件筛选",
   "stock_price_levels：股票近N个月日K历史价格集合匹配",
   "stock_screen：股票涨幅/换手率/市盈率/市值/ST等快照筛选",

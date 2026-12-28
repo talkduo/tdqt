@@ -47,6 +47,10 @@ export type FundScreenMatch = FundRankingItem & {
   drawdownTroughDate?: string;
   drawdownTroughNav?: number;
   repaired?: boolean;
+  highYears?: number;
+  highNav?: number;
+  highDate?: string;
+  high1y?: number;
 };
 
 export type FundScreenHooks = {
@@ -797,6 +801,117 @@ async function saveDrawdownCache(
   }
 }
 
+type HighMetrics = {
+  highNav: number;
+  highDate: string;
+  latestDate: string;
+  latestNav: number;
+};
+
+type CachedHighRow = {
+  code: string;
+  lookback_years: number;
+  high_nav: number;
+  high_date: string;
+  latest_date: string;
+  latest_nav: number;
+  computed_at: number;
+};
+
+const highMetricCache = new Map<string, HighMetrics>();
+const highCacheTtlMs = 24 * 60 * 60 * 1000;
+
+function computeHighMetrics(
+  points: Array<{ date: string; nav: number }>,
+  lookbackYears: number
+): HighMetrics | null {
+  if (points.length < 1) {
+    return null;
+  }
+
+  const latestPoint = points[points.length - 1];
+  const cutoff = shiftDateYears(latestPoint.date, lookbackYears);
+  const window = points.filter((point) => point.date >= cutoff);
+  const scoped = window.length > 0 ? window : points;
+  let highNav = scoped[0].nav;
+  let highDate = scoped[0].date;
+
+  for (const point of scoped) {
+    if (point.nav > highNav) {
+      highNav = point.nav;
+      highDate = point.date;
+    }
+  }
+
+  return {
+    highNav,
+    highDate,
+    latestDate: latestPoint.date,
+    latestNav: latestPoint.nav,
+  };
+}
+
+async function loadHighCache(lookbackYears: number): Promise<void> {
+  try {
+    const { rows } = await query<CachedHighRow>(
+      "SELECT * FROM fund_high_cache WHERE lookback_years = $1",
+      [lookbackYears]
+    );
+    const now = Date.now();
+
+    for (const row of rows) {
+      if (now - Number(row.computed_at) > highCacheTtlMs) {
+        continue;
+      }
+      const key = `${row.code}:${lookbackYears}`;
+      if (highMetricCache.has(key)) {
+        continue;
+      }
+      highMetricCache.set(key, {
+        highNav: Number(row.high_nav),
+        highDate: String(row.high_date),
+        latestDate: String(row.latest_date),
+        latestNav: Number(row.latest_nav),
+      });
+    }
+  } catch {
+    // 缓存不可用时仍可正常分析
+  }
+}
+
+async function saveHighCache(
+  entries: Array<{ code: string; lookbackYears: number; metrics: HighMetrics }>
+): Promise<void> {
+  if (entries.length === 0) return;
+  try {
+    execSql("BEGIN");
+    for (const entry of entries) {
+      const m = entry.metrics;
+      await query(
+        `INSERT OR REPLACE INTO fund_high_cache
+          (code, lookback_years, high_nav, high_date, latest_date, latest_nav, computed_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          entry.code,
+          entry.lookbackYears,
+          m.highNav,
+          m.highDate,
+          m.latestDate,
+          m.latestNav,
+          Date.now(),
+        ]
+      );
+    }
+    execSql("COMMIT");
+  } catch {
+    try {
+      execSql("ROLLBACK");
+    } catch {
+      // 忽略回滚异常
+    }
+  }
+}
+
 export async function screenFunds(
   args: Record<string, unknown>,
   hooks?: FundScreenHooks
@@ -860,6 +975,32 @@ export async function screenFunds(
     5000,
     Math.max(1, Math.floor(minValue("drawdownScanLimit") ?? 5000))
   );
+  const highYearsRaw =
+    minValue("highYears") ?? minValue("highLookbackYears") ?? minValue("navHighYears");
+  const high1yMin =
+    minValue("high1yMin") ??
+    minValue("yearHighMin") ??
+    minValue("navHighMin") ??
+    minValue("highMin");
+  const high1yMax =
+    minValue("high1yMax") ??
+    minValue("yearHighMax") ??
+    minValue("navHighMax") ??
+    minValue("highMax");
+  const highYears =
+    highYearsRaw === undefined
+      ? 1
+      : Math.min(20, Math.max(1, Math.floor(highYearsRaw)));
+  const useHighAnalysis =
+    !useDrawdownAnalysis && (high1yMin !== undefined || high1yMax !== undefined);
+  const highScanLimit = Math.min(
+    50000,
+    Math.max(1, Math.floor(minValue("highScanLimit") ?? minValue("scanLimit") ?? 50000))
+  );
+  const earlyStopAtLimit =
+    args.earlyStopAtLimit === true ||
+    args.earlyStopAtLimit === "true" ||
+    args.earlyStopAtLimit === 1;
   const sortByRaw =
     typeof args.sortBy === "string" ? args.sortBy.trim() : "return1m";
   const sortOrder =
@@ -964,6 +1105,9 @@ export async function screenFunds(
     unrepairedOnly: useDrawdownAnalysis ? unrepairedOnly : undefined,
     lowPositionMax: useDrawdownAnalysis ? lowPositionMax : undefined,
     currentDrawdownMin: useDrawdownAnalysis ? currentDrawdownMin : undefined,
+    highYears: useHighAnalysis ? highYears : undefined,
+    high1yMin: useHighAnalysis ? high1yMin : undefined,
+    high1yMax: useHighAnalysis ? high1yMax : undefined,
   };
 
   if (useDrawdownAnalysis) {
@@ -1162,6 +1306,158 @@ export async function screenFunds(
       truncated: pool.length < drawdownCandidates.length,
       items: matches.slice(0, limit),
       filters,
+    };
+  }
+
+  if (useHighAnalysis) {
+    const highCandidates = candidates.filter((item) => !item.money);
+    const pool = highCandidates.slice(0, highScanLimit);
+    await loadHighCache(highYears);
+    const matches: FundScreenMatch[] = [];
+    const pendingCache: Array<{
+      code: string;
+      lookbackYears: number;
+      metrics: HighMetrics;
+    }> = [];
+    let checked = 0;
+    let failed = 0;
+    let cursor = 0;
+    let streamedMatches = 0;
+    let earlyStopped = false;
+
+    const evaluate = (candidate: FundRankingItem, metrics: HighMetrics) => {
+      if (high1yMin !== undefined && metrics.highNav < high1yMin - 1e-9) {
+        return;
+      }
+      if (high1yMax !== undefined && metrics.highNav > high1yMax + 1e-9) {
+        return;
+      }
+      const changeFromHigh = (metrics.latestNav / metrics.highNav - 1) * 100;
+      const matchedItem: FundScreenMatch = {
+        ...candidate,
+        nav: metrics.latestNav,
+        date: metrics.latestDate,
+        latestDate: metrics.latestDate,
+        periodReturn: changeFromHigh,
+        positiveDays: 0,
+        tradingDays: 0,
+        maxDrawdown: 0,
+        worstDay: 0,
+        highYears,
+        highNav: metrics.highNav,
+        highDate: metrics.highDate,
+        high1y: Number(metrics.highNav.toFixed(4)),
+        note:
+          `近${highYears}年最高单位净值${metrics.highNav.toFixed(4)}（${metrics.highDate}），` +
+          `最新单位净值${metrics.latestNav.toFixed(4)}（${metrics.latestDate}），` +
+          `较区间高点${changeFromHigh >= 0 ? "+" : ""}${changeFromHigh.toFixed(2)}%`,
+      };
+      matches.push(matchedItem);
+      if (streamedMatches < limit) {
+        streamedMatches += 1;
+        hooks?.onMatch?.(matchedItem);
+      }
+    };
+
+    const configuredConcurrency = Number(process.env.TDQT_HIGH_CONCURRENCY);
+    const defaultConcurrency = Number.isFinite(configuredConcurrency) && configuredConcurrency > 0
+      ? Math.floor(configuredConcurrency)
+      : 20;
+    const workerCount = Math.min(defaultConcurrency, Math.max(1, pool.length));
+
+    const worker = async () => {
+      while (true) {
+        if (hooks?.signal?.aborted) {
+          throw new StockInputError("检索任务已取消");
+        }
+        if (earlyStopAtLimit && matches.length >= limit) {
+          earlyStopped = true;
+          break;
+        }
+        const index = cursor;
+        cursor += 1;
+        if (index >= pool.length) break;
+        const candidate = pool[index];
+        const cacheKey = `${candidate.code}:${highYears}`;
+        try {
+          let metrics = highMetricCache.get(cacheKey);
+          if (!metrics) {
+            let points: Awaited<ReturnType<typeof fetchFundNavSeriesForAnalysis>> | null = null;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              try {
+                const fetched = await fetchFundNavSeriesForAnalysis(
+                  candidate.code,
+                  highYears
+                );
+                if (fetched.length >= 1) {
+                  points = fetched;
+                  break;
+                }
+              } catch {
+                // 网络抖动时重试
+              }
+              if (attempt < 2) {
+                await new Promise((resolve) => setTimeout(resolve, 160 * (attempt + 1)));
+              }
+            }
+            const computed = computeHighMetrics(points ?? [], highYears);
+            if (!computed) {
+              failed += 1;
+              continue;
+            }
+            metrics = {
+              highNav: Number(computed.highNav.toFixed(4)),
+              highDate: computed.highDate,
+              latestDate: computed.latestDate,
+              latestNav: Number(computed.latestNav.toFixed(4)),
+            };
+            highMetricCache.set(cacheKey, metrics);
+            pendingCache.push({ code: candidate.code, lookbackYears: highYears, metrics });
+          }
+          evaluate(candidate, metrics);
+        } catch (error) {
+          if (hooks?.signal?.aborted) throw error;
+          failed += 1;
+        } finally {
+          checked += 1;
+          hooks?.onProgress?.(checked, pool.length, matches.length);
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    await saveHighCache(pendingCache);
+    if (earlyStopAtLimit && matches.length >= limit) {
+      earlyStopped = true;
+    }
+
+    if (sortByRaw === "high1y" || sortByRaw === "high" || sortByRaw === "navHigh") {
+      matches.sort((left, right) => {
+        const leftValue = left.highNav ?? 0;
+        const rightValue = right.highNav ?? 0;
+        return sortOrder === "asc" ? leftValue - rightValue : rightValue - leftValue;
+      });
+    } else if (sortByRaw === "nav") {
+      matches.sort((left, right) =>
+        sortOrder === "asc" ? left.nav - right.nav : right.nav - left.nav
+      );
+    } else {
+      matches.sort((left, right) => (right.highNav ?? 0) - (left.highNav ?? 0));
+    }
+
+    const finalItems = matches.slice(0, limit);
+    return {
+      dataDate: ranking.dataDate,
+      total: earlyStopped ? finalItems.length : matches.length,
+      candidatesChecked: checked,
+      failedCount: failed,
+      truncated: earlyStopped || pool.length < highCandidates.length,
+      items: finalItems,
+      filters: {
+        ...filters,
+        earlyStopAtLimit: earlyStopAtLimit || undefined,
+        earlyStopped: earlyStopped || undefined,
+      },
     };
   }
 

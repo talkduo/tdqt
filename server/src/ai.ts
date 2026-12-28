@@ -944,6 +944,20 @@ export const aiTools: ToolDefinition[] = [
             description:
               "最新净值距最大回撤前高点的当前回撤下限（%），用于要求仍明显低于前高",
           },
+          highYears: {
+            type: "integer",
+            description:
+              "历史最高净值统计年数，默认 1；用于“一年范围曾达到1.5以上”等历史高点筛选",
+          },
+          high1yMin: {
+            type: "number",
+            description:
+              "近 highYears 年历史最高单位净值下限（元）。如“一年曾达到1.5以上”传 highYears=1、high1yMin=1.5；由工具读取真实历史净值计算，不能用代码步骤猜测不存在的字段",
+          },
+          high1yMax: {
+            type: "number",
+            description: "近 highYears 年历史最高单位净值上限（元）",
+          },
           sortBy: {
             type: "string",
             enum: [
@@ -957,6 +971,7 @@ export const aiTools: ToolDefinition[] = [
               "maxDrawdown",
               "histMaxDrawdown",
               "currentDrawdown",
+              "high1y",
               "nav",
             ],
             description:
@@ -1412,10 +1427,16 @@ async function executeTool(
           drawdownPeakDate: item.drawdownPeakDate ?? null,
           drawdownTroughDate: item.drawdownTroughDate ?? null,
           repaired: item.repaired ?? null,
+          highYears: item.highYears ?? null,
+          highNav: item.highNav ?? null,
+          highDate: item.highDate ?? null,
+          high1y: item.high1y ?? (item.highNav !== undefined ? Number(item.highNav.toFixed(4)) : null),
           periodReturn:
             item.currentDrawdown !== undefined
               ? Number((-item.currentDrawdown).toFixed(2))
-              : null,
+              : item.highNav !== undefined
+                ? Number(item.periodReturn.toFixed(2))
+                : null,
           note: item.note,
         })),
       },
@@ -1426,7 +1447,9 @@ async function executeTool(
           : result.filters.histMaxDrawdownMin !== undefined ||
               result.filters.unrepairedOnly ||
               result.filters.lowPositionMax !== undefined ||
-              result.filters.currentDrawdownMin !== undefined
+              result.filters.currentDrawdownMin !== undefined ||
+              result.filters.high1yMin !== undefined ||
+              result.filters.high1yMax !== undefined
             ? `，逐只分析 ${result.candidatesChecked} 只历史净值`
             : ""),
     };
@@ -1835,7 +1858,8 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 11. 用户要求“成立/存在 N 年以上”时，必须给 screen_funds 传 minAgeYears=N（基于成立日期或近 N 年收益数据可得性判断，回答中需说明该口径，不要声称无法筛选）。
 12. 用户要求完整清单或宽泛条件（如单位净值低于1元、0.1-0.9元、某一类型全部基金）时，必须将 screen_funds 的 limit 设为 5000 以返回全部匹配项，不得只取前100只示例；回答中说明匹配总数、单位净值范围和筛选口径，完整列表已在检索页展示。但用户明确要求“超过N条只列M条/最多M条/只列M条”时必须传 limit=M，仍完整执行筛选但仅输出 M 条，并在回答中说明总命中数与仅列条数。
 13. 单位净值严格边界：低于/小于 X 元使用 navBelow=X，高于/大于 X 元使用 navAbove=X，X 到 Y 元区间使用 navMin/navMax。“低于1元”必须传 navBelow=1，不能传 navMax=1，避免净值恰好等于1元的货币基金混入。
-14. 历史最大回撤/回撤修复/低位查询：必须使用 screen_funds 的历史回撤参数，禁止设置 stableDays（那会变成近期稳定盈利分析，稳定分析里的 maxDrawdown 只是近N日回撤，不能当作历史最大回撤）。参数映射：“最大回撤/回撤指数/撤回指数达到、超过、大于、X%以上、X%朝上”统一传 histMaxDrawdownMin=X，并传 drawdownYears（默认近3年，用户说成立以来传 0）；“回撤修复尚未完成/未修复/未爬升”传 unrepairedOnly=true；“处于回撤后的低位区间/回撤后未爬升”传 lowPositionMax=20（当前净值较回撤低点反弹不超过20%，可按语境调整），可配合 currentDrawdownMin；“成立满3年/存在3年”传 minAgeYears=3；“最新单位净值低于1元”传 navBelow=1；“如果超出N条则只列出M条/最多M条”传 limit=M。回答必须列出历史最大回撤、回撤区间日期、当前距峰值回撤、较低点反弹幅度、是否修复和最新净值日期，说明口径是近 drawdownYears 年历史净值口径；不得用近10日回撤数值冒充历史最大回撤。`;
+14. 历史最大回撤/回撤修复/低位查询：必须使用 screen_funds 的历史回撤参数，禁止设置 stableDays（那会变成近期稳定盈利分析，稳定分析里的 maxDrawdown 只是近N日回撤，不能当作历史最大回撤）。参数映射：“最大回撤/回撤指数/撤回指数达到、超过、大于、X%以上、X%朝上”统一传 histMaxDrawdownMin=X，并传 drawdownYears（默认近3年，用户说成立以来传 0）；“回撤修复尚未完成/未修复/未爬升”传 unrepairedOnly=true；“处于回撤后的低位区间/回撤后未爬升”传 lowPositionMax=20（当前净值较回撤低点反弹不超过20%，可按语境调整），可配合 currentDrawdownMin；“成立满3年/存在3年”传 minAgeYears=3；“最新单位净值低于1元”传 navBelow=1；“如果超出N条则只列出M条/最多M条”传 limit=M。回答必须列出历史最大回撤、回撤区间日期、当前距峰值回撤、较低点反弹幅度、是否修复和最新净值日期，说明口径是近 drawdownYears 年历史净值口径；不得用近10日回撤数值冒充历史最大回撤。
+15. 历史最高净值筛选（如“单位净值<=1，过去一年曾达到1.5以上”）：必须使用 screen_funds 的 highYears / high1yMin / high1yMax 参数，禁止使用 code 代码模板猜测行内不存在的 navHigh1y 等字段；最新净值条件用 navMax（<=、不超过）或 navBelow（严格小于）。用户说“找N个/要N只”时 limit=N。回答需说明区间最高净值、最高净值日期、最新净值与日期。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
   if (/(?:基金|净值)/.test(userQuery)) {
@@ -2048,13 +2072,16 @@ async function runAiSearchLegacy(
               onProgress: (checked, totalCount, matched) => {
                 if (checked === totalCount || checked % 10 === 0) {
                   const labels =
-                    args.histMaxDrawdownMin !== undefined ||
-                    args.unrepairedOnly ||
-                    args.lowPositionMax !== undefined ||
-                    args.currentDrawdownMin !== undefined ||
-                    args.drawdownYears !== undefined
-                      ? "正在分析基金历史净值回撤"
-                      : "正在分析基金近期净值";
+                    args.high1yMin !== undefined ||
+                    args.high1yMax !== undefined
+                      ? "正在分析基金历史最高净值"
+                      : args.histMaxDrawdownMin !== undefined ||
+                          args.unrepairedOnly ||
+                          args.lowPositionMax !== undefined ||
+                          args.currentDrawdownMin !== undefined ||
+                          args.drawdownYears !== undefined
+                        ? "正在分析基金历史净值回撤"
+                        : "正在分析基金近期净值";
                   progress?.onStage?.(
                     `${labels} ${checked}/${totalCount}，已匹配 ${matched} 只`
                   );
@@ -2179,6 +2206,7 @@ function workflowRowsToAiItems(rows: WorkflowRow[]): AiSearchItem[] {
       typeof row.nav === "number" ||
       typeof row.return1m === "number" ||
       typeof row.histMaxDrawdown === "number" ||
+      typeof row.high1y === "number" ||
       row.money !== undefined
   );
 
@@ -2255,6 +2283,8 @@ function summarizeWorkflowRows(
     "histMaxDrawdown",
     "currentDrawdown",
     "recoveryFromTrough",
+    "high1y",
+    "highNav",
   ];
   const numericStats: Record<string, { min: number; max: number; avg: number }> = {};
 
@@ -2428,13 +2458,16 @@ async function runAiSearchWorkflow(
               onProgress: (checked, totalCount, matched) => {
                 if (checked === totalCount || checked % 10 === 0) {
                   const labels =
-                    args.histMaxDrawdownMin !== undefined ||
-                    args.unrepairedOnly ||
-                    args.lowPositionMax !== undefined ||
-                    args.currentDrawdownMin !== undefined ||
-                    args.drawdownYears !== undefined
-                      ? "正在分析基金历史净值回撤"
-                      : "正在分析基金近期净值";
+                    args.high1yMin !== undefined ||
+                    args.high1yMax !== undefined
+                      ? "正在分析基金历史最高净值"
+                      : args.histMaxDrawdownMin !== undefined ||
+                          args.unrepairedOnly ||
+                          args.lowPositionMax !== undefined ||
+                          args.currentDrawdownMin !== undefined ||
+                          args.drawdownYears !== undefined
+                        ? "正在分析基金历史净值回撤"
+                        : "正在分析基金近期净值";
                   progress?.onStage?.(
                     `${labels} ${checked}/${totalCount}，已匹配 ${matched} 只`
                   );
@@ -2484,6 +2517,7 @@ async function runAiSearchWorkflow(
           filters?.source ? `来源 ${String(filters.source)}` : "",
           record.truncated ? "候选池截断" : "",
           record.failedCount ? `失败 ${String(record.failedCount)}` : "",
+          filters?.earlyStopped ? "达到指定数量后提前停止扫描" : "",
         ].filter(Boolean);
         return { rows, summary: `${execution.summary}（${noteParts.join("，")}）` };
       }
