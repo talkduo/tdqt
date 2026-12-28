@@ -1360,7 +1360,9 @@ export default function App() {
                         <span className="fund-suggest-code">{item.stockCode}</span>
                         <span className="fund-suggest-name">{item.name}</span>
                         <span className="fund-suggest-type">
-                          {item.market === "SH" ? "沪" : "深"} · {item.boardLabel}
+                          {item.market === "HK"
+                            ? "港股"
+                            : `${item.market === "SH" ? "沪" : "深"} · ${item.boardLabel}`}
                         </span>
                       </button>
                     ))}

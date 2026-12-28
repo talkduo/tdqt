@@ -46,7 +46,7 @@ export type StockSearchItem = {
   code: string;
   stockCode: string;
   name: string;
-  market: "SH" | "SZ";
+  market: "SH" | "SZ" | "HK";
   board: string;
   boardLabel: string;
   price: number | null;
