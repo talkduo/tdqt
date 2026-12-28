@@ -65,6 +65,8 @@ export type ScreenResult = {
 
 const pageSize = 100;
 const snapshotTtlMs = 60_000;
+// 上游失败时最多回退到 5 分钟内的旧快照，避免长时间使用过期数据
+const snapshotStaleFallbackMs = 5 * 60_000;
 
 type RawRow = Record<string, unknown>;
 
@@ -286,7 +288,7 @@ export async function getMarketSnapshot(): Promise<StockSnapshot[]> {
       cache = { at: Date.now(), items };
       return items;
     } catch (error) {
-      if (cache) {
+      if (cache && Date.now() - cache.at <= snapshotStaleFallbackMs) {
         return cache.items;
       }
 
@@ -504,7 +506,8 @@ export async function screenStocks(
 
   return {
     total: filtered.length,
-    updatedAt: new Date().toISOString(),
+    // 返回实际快照抓取时间，而不是本次筛选时间，便于判断数据新鲜度
+    updatedAt: new Date(cache?.at ?? Date.now()).toISOString(),
     items: filtered.slice(0, limit),
   };
 }
