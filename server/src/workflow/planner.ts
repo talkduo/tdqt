@@ -28,6 +28,7 @@ const plannerSystemPrompt = `你是 TDQT 的工作流规划器。你的任务是
 1. 只输出 JSON，不要 markdown 代码块，不要额外说明。
 2. 只能使用已有算子，不能发明算子名：
    - screen_stocks：股票快照筛选（percentMin/percentMax、turnoverMin、peMin/peMax、marketCapMin 等，单位见提示）
+   - search_glossary：检索本地金融词汇库，args: { query, limit }；返回术语原文定义
    - screen_stable_stocks：股票近N日/近1年涨幅稳定性分析（读取真实日K线计算 return1y/positiveMonthsRatio/upDaysRatio/maxDrawdown1y/volatility1y/stabilityScore，再按稳定评分排序）；用于“过去1年涨幅比较稳定/稳健上涨”；支持 board/priceMin/priceMax/excludeSt/lookbackDays/return1yMin/positiveMonthsRatioMin/maxDrawdown1yMax/sortBy/limit
    - match_price_levels：股票近N个月日K价格集合匹配（levels、matchMode、months、tolerance、maxCandidates 及股票过滤条件）
    - screen_funds：基金筛选（fundType、navBelow/navAbove/navMin/navMax、minAgeYears、return1mMin 等；稳定分析 stableDays；历史回撤 drawdownYears/histMaxDrawdownMin/unrepairedOnly/lowPositionMax/currentDrawdownMin；历史最高净值 highYears/high1yMin/high1yMax，由工具读取真实历史净值计算；limit 最大 5000）

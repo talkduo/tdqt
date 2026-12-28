@@ -814,7 +814,10 @@ export function SearchPage({
             <span className="section-hint">
               {task.status === "running"
                 ? `已生成 ${task.items.length} 只`
-                : `共 ${task.items.length} 只`}
+                : task.items.length === 0 &&
+                    task.steps?.some((step) => step.tool === "search_glossary")
+                  ? "术语解释"
+                  : `共 ${task.items.length} 只`}
             </span>
             {task.status === "running" && (
               <span className="search-stage">

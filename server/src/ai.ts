@@ -36,6 +36,11 @@ import {
   screenStableStocks,
   type StableStockHooks,
 } from "./stockStability";
+import {
+  formatGlossaryAnswer,
+  lookupGlossaryQuery,
+  searchGlossary,
+} from "./glossary";
 import { matchWorkflowTemplate } from "./workflow/templates";
 import type {
   WorkflowPlan,
@@ -805,6 +810,22 @@ export const aiTools: ToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "search_glossary",
+      description:
+        "检索本地金融词汇库（股票/基金术语、指标、交易规则等），返回术语及原文解释。用户询问术语含义、指标解释、名词区别时必须优先调用。",
+      parameters: {
+        type: "object",
+        required: ["query"],
+        properties: {
+          query: { type: "string", description: "术语名称或问题，例如 MACD、市盈率、A股和B股区别" },
+          limit: { type: "integer", description: "最多返回条数，默认 5，最大 20" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "screen_stable_stocks",
       description:
         "基于近1年真实日K线（前复权）计算股票涨幅稳定性并筛选：统计近1年涨幅、上涨月份占比、上涨天数占比、最大回撤、年化波动率和稳定评分，按稳定评分排序。用于“过去1年涨幅比较稳定”“稳健上涨”等需求；创新板块映射为创业板+科创板。",
@@ -1408,6 +1429,27 @@ async function executeTool(
     };
   }
 
+  if (name === "search_glossary") {
+    const query = String(args.query ?? "").trim();
+    const limitValue = Math.min(20, Math.max(1, Math.floor(numArg(args.limit) ?? 5)));
+    const items = searchGlossary(query, limitValue);
+    return {
+      result: {
+        total: items.length,
+        query,
+        items: items.map((entry) => ({
+          term: entry.term,
+          definition: entry.definition,
+          aliases: entry.aliases,
+        })),
+      },
+      summary:
+        items.length > 0
+          ? `词汇库命中 ${items.length} 条：${items.map((entry) => entry.term).join("、")}`
+          : "词汇库未命中",
+    };
+  }
+
   if (name === "screen_stable_stocks") {
     const result = await screenStableStocks(args, toolHooks?.stable);
     const market = await getMarketStatus();
@@ -1898,6 +1940,7 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 - get_fund_quote：查询一只或多只基金最新净值、日涨跌幅、净值日期。
 - get_stock_quote：查询个股快照行情。
 - get_stock_klines：查询 K 线。
+- search_glossary：检索本地金融词汇库，返回术语原文定义；用户询问“什么是/MACD/市盈率/区别”等术语问题时优先调用。
 
 规则：
 1. 必须调用工具获取数据，禁止编造股票、价格或涨跌幅。
@@ -1915,7 +1958,8 @@ const systemPrompt = `你是 TDQT（TalkDuo Quantitative Trading）的股票与�
 13. 单位净值严格边界：低于/小于 X 元使用 navBelow=X，高于/大于 X 元使用 navAbove=X，X 到 Y 元区间使用 navMin/navMax。“低于1元”必须传 navBelow=1，不能传 navMax=1，避免净值恰好等于1元的货币基金混入。
 14. 历史最大回撤/回撤修复/低位查询：必须使用 screen_funds 的历史回撤参数，禁止设置 stableDays（那会变成近期稳定盈利分析，稳定分析里的 maxDrawdown 只是近N日回撤，不能当作历史最大回撤）。参数映射：“最大回撤/回撤指数/撤回指数达到、超过、大于、X%以上、X%朝上”统一传 histMaxDrawdownMin=X，并传 drawdownYears（默认近3年，用户说成立以来传 0）；“回撤修复尚未完成/未修复/未爬升”传 unrepairedOnly=true；“处于回撤后的低位区间/回撤后未爬升”传 lowPositionMax=20（当前净值较回撤低点反弹不超过20%，可按语境调整），可配合 currentDrawdownMin；“成立满3年/存在3年”传 minAgeYears=3；“最新单位净值低于1元”传 navBelow=1；“如果超出N条则只列出M条/最多M条”传 limit=M。回答必须列出历史最大回撤、回撤区间日期、当前距峰值回撤、较低点反弹幅度、是否修复和最新净值日期，说明口径是近 drawdownYears 年历史净值口径；不得用近10日回撤数值冒充历史最大回撤。
 15. 历史最高净值筛选（如“单位净值<=1，过去一年曾达到1.5以上”）：必须使用 screen_funds 的 highYears / high1yMin / high1yMax 参数，禁止使用 code 代码模板猜测行内不存在的 navHigh1y 等字段；最新净值条件用 navMax（<=、不超过）或 navBelow（严格小于）。用户说“找N个/要N只”时 limit=N。回答需说明区间最高净值、最高净值日期、最新净值与日期。
-16. 股票“过去1年涨幅比较稳定/稳健上涨”必须使用 screen_stable_stocks，由工具读取真实近1年日K线计算 return1y、positiveMonthsRatio、upDaysRatio、maxDrawdown1y、volatility1y、stabilityScore；禁止用 code 模板猜测 return1y/volatility1y 等不存在的快照字段，也不得回退为按当日涨幅 percent 排序。“创新板块/创新板”传 board="chinext,star"（创业板+科创板）；排除 ST 传 excludeSt=true；“价格在5-8元”传 priceMin=5、priceMax=8；“找20个/要20只”传 limit=20；默认 sortBy="stabilityScore"、return1yMin=0。回答必须给出近1年涨幅、上涨月份占比、最大回撤、波动率与稳定评分口径。`;
+16. 股票“过去1年涨幅比较稳定/稳健上涨”必须使用 screen_stable_stocks，由工具读取真实近1年日K线计算 return1y、positiveMonthsRatio、upDaysRatio、maxDrawdown1y、volatility1y、stabilityScore；禁止用 code 模板猜测 return1y/volatility1y 等不存在的快照字段，也不得回退为按当日涨幅 percent 排序。“创新板块/创新板”传 board="chinext,star"（创业板+科创板）；排除 ST 传 excludeSt=true；“价格在5-8元”传 priceMin=5、priceMax=8；“找20个/要20只”传 limit=20；默认 sortBy="stabilityScore"、return1yMin=0。回答必须给出近1年涨幅、上涨月份占比、最大回撤、波动率与稳定评分口径。
+17. 用户询问术语/指标/名词含义（如“MACD是什么”“市盈率是什么意思”“A股和B股区别”）时，必须调用 search_glossary 获取本地词汇库原文后回答；不得编造词条定义，若词库未收录则明确说明并给出通用解释。术语检索不返回股票/基金列表，回答直接展示在空结果说明中。`;
 
 function isTodayIntradayQuery(userQuery: string): boolean {
   if (/(?:基金|净值)/.test(userQuery)) {
@@ -2198,6 +2242,7 @@ async function runAiSearchLegacy(
 
 const workflowToolOps = [
   "screen_stocks",
+  "search_glossary",
   "screen_stable_stocks",
   "match_price_levels",
   "screen_funds",
@@ -2673,6 +2718,23 @@ export async function runAiSearch(
   userQuery: string,
   progress?: AiSearchProgress
 ): Promise<AiSearchResult> {
+  const glossaryLookup = lookupGlossaryQuery(userQuery);
+
+  if (glossaryLookup && glossaryLookup.entries.length > 0) {
+    const terms = glossaryLookup.entries.map((entry) => entry.term);
+    const step: AiSearchStep = {
+      tool: "search_glossary",
+      summary: `本地词汇库命中 ${glossaryLookup.entries.length} 条：${terms.join("、")}`,
+    };
+    progress?.onSteps?.([step]);
+    progress?.onStage?.("已从本地词汇库检索到术语解释");
+    return {
+      answer: formatGlossaryAnswer(glossaryLookup.entries),
+      items: [],
+      steps: [step],
+    };
+  }
+
   const settings = await getAiSettings();
   if (!isAiConfigured(settings)) {
     throw new StockInputError("请先在「设置」页配置 AI 接口（兼容 OpenAI）");
