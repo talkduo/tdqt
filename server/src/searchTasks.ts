@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { StockInputError } from "./stocks";
+import { precheckSearchQuery } from "./searchGuard";
 
 import {
   runAiSearch,
@@ -199,6 +201,11 @@ export async function startSearchTask(
   queryText: string,
   existingId?: string
 ): Promise<SearchTask> {
+  const precheck = precheckSearchQuery(queryText);
+  if (!precheck.allowed) {
+    throw new StockInputError(precheck.reason ?? "检索条件不符合要求");
+  }
+  const normalizedQuery = precheck.normalizedQuery;
   const id =
     existingId && taskIdPattern.test(existingId) ? existingId : randomUUID();
   const previous = active.get(id);
@@ -212,7 +219,7 @@ export async function startSearchTask(
   const now = new Date().toISOString();
   const task: SearchTask = {
     id,
-    query: queryText,
+    query: normalizedQuery,
     status: "running",
     stage: "任务已创建，准备开始...",
     answer: "",
@@ -231,7 +238,7 @@ export async function startSearchTask(
   active.set(id, entry);
   await saveTaskRow(task);
 
-  void runAiSearch(queryText, {
+  void runAiSearch(normalizedQuery, {
     signal: entry.controller.signal,
     onStage: (stage) => {
       if (active.get(id) !== entry) {

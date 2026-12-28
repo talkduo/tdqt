@@ -730,7 +730,7 @@ export function SearchPage({
         <div className="section-head">
           <h2>AI 检索</h2>
           <span className="section-hint">
-            用自然语言描述需求，AI 流式调用内置接口检索；任务在后台并行运行并自动保存
+            用自然语言描述股票/基金筛选条件，AI 仅用于检索；任务在后台并行运行并自动保存
           </span>
         </div>
 
@@ -745,7 +745,7 @@ export function SearchPage({
                 setError(null);
               }
             }}
-            placeholder="例如：过去 2 周稳定盈利的基金；或 2个月涨跌幅在 2% 到 3% 且近2个月日K存在 9.143、9.168 的股票"
+            placeholder="仅支持筛选条件，例如：过去 2 周稳定盈利的基金；或 2个月涨跌幅在 2% 到 3% 且近2个月日K存在 9.143、9.168 的股票"
             spellCheck={false}
           />
 

@@ -169,7 +169,7 @@ export function searchGlossary(query: string, limit = 10): GlossaryEntry[] {
 }
 
 const screeningSignals =
-  /(?:筛选|选股|选出|挑出|找出|检索股|找\s*\d+|涨幅在|跌幅在|换手率|市盈率\s*[\d<>]|市净率\s*[\d<>]|总市值|市值大于|市值小于|价格在|股价.*元|单位净值|净值低于|净值高于|最大回撤|回撤修复|稳定盈利|稳定上涨|涨幅比较稳定|基金.*(?:成立|净值|收益|排行)|股票.*(?:排除|今日|近\d|涨跌幅)|日K|K线.*(?:价格|存在)|板块.*价格|行情数据|最新价|涨跌幅)/;
+  /(?:筛选|选股|选出|挑出|找出|检索股|找\s*\d+|涨幅在|跌幅在|涨跌幅|换手率|市盈率\s*[\d<>]|市净率\s*[\d<>]|总市值|市值大于|市值小于|价格在|股价|单价|单位净值|净值低于|净值高于|最大回撤|回撤修复|稳定盈利|稳定上涨|涨幅比较稳定|基金.*(?:成立|净值|收益|排行)|股票.*(?:排除|今日|近\d|涨跌幅)|日K|K线|板块.*价格|行情|最新价|今日涨幅|(?:\d+(?:\.\d+)?\s*%|[<>≤≥]=?\s*\d|在\s*\d+\s*(?:到|至|-|~)\s*\d+))/;
 
 const definitionSignals =
   /(?:什么是|是什么意思|什么意思|的含义|含义|定义|解释|怎么理解|如何理解|区别|联系|名词|术语|科普|介绍一下|指的是|是指|是什么)/;
@@ -223,6 +223,20 @@ export function lookupGlossaryQuery(query: string): GlossaryLookupResult | null 
         return left.id - right.id;
       });
       return { entries: [wholeExact[0]], exact: true };
+    }
+
+    if (!wantsDefinition) {
+      let leftover = cleaned;
+      const tokens = relevant
+        .flatMap((entry) => [entry.normalizedTerm, ...entry.normalizedAliases])
+        .sort((a, b) => b.length - a.length);
+      for (const token of tokens) {
+        leftover = leftover.split(token).join("");
+      }
+      leftover = leftover.replace(/指标|技术指标|术语|名词|线|和|与|及|或|、|,|，/g, "");
+      if (leftover.length > 0) {
+        return null;
+      }
     }
 
     // 多个术语对比（如“市盈率和市净率的区别”）：按概念去重，保留每项最佳匹配

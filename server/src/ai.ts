@@ -41,6 +41,7 @@ import {
   lookupGlossaryQuery,
   searchGlossary,
 } from "./glossary";
+import { precheckSearchQuery } from "./searchGuard";
 import { matchWorkflowTemplate } from "./workflow/templates";
 import type {
   WorkflowPlan,
@@ -2718,6 +2719,11 @@ export async function runAiSearch(
   userQuery: string,
   progress?: AiSearchProgress
 ): Promise<AiSearchResult> {
+  const precheck = precheckSearchQuery(userQuery);
+  if (!precheck.allowed) {
+    throw new StockInputError(precheck.reason ?? "检索条件不符合要求");
+  }
+  userQuery = precheck.normalizedQuery;
   const glossaryLookup = lookupGlossaryQuery(userQuery);
 
   if (glossaryLookup && glossaryLookup.entries.length > 0) {
