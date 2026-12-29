@@ -13,9 +13,9 @@
   --down: #26a69a;
   --flat: #9a9a9a;
   --danger: #ef5350;
-  --trade-real: #ff3b3b;
-  --trade-real-soft: rgba(255, 59, 59, 0.18);
-  --trade-real-glow: rgba(255, 59, 59, 0.55);
+  --trade-real: #4da3ff;
+  --trade-real-soft: rgba(77, 163, 255, 0.18);
+  --trade-real-glow: rgba(77, 163, 255, 0.55);
   --trade-sim: #32e875;
   --trade-sim-soft: rgba(50, 232, 117, 0.18);
   --trade-sim-glow: rgba(50, 232, 117, 0.5);
@@ -43,9 +43,9 @@
   --session-line: rgba(0, 0, 0, 0.24);
   --flat: #8a8a8a;
   --danger: #d32f2f;
-  --trade-real: #ff1f1f;
-  --trade-real-soft: rgba(255, 31, 31, 0.12);
-  --trade-real-glow: rgba(255, 31, 31, 0.35);
+  --trade-real: #1677ff;
+  --trade-real-soft: rgba(22, 119, 255, 0.12);
+  --trade-real-glow: rgba(22, 119, 255, 0.35);
   --trade-sim: #12c95c;
   --trade-sim-soft: rgba(18, 201, 92, 0.14);
   --trade-sim-glow: rgba(18, 201, 92, 0.35);
