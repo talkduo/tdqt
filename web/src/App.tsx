@@ -1251,30 +1251,35 @@ export default function App() {
               </svg>
             )}
           </button>
-          <button
-            type="button"
+          <div
             className={`trade-mode-toggle is-${tradeMode}`}
-            onClick={() =>
-              setTradeMode((previous) => (previous === "real" ? "sim" : "real"))
-            }
-            role="switch"
-            aria-checked={tradeMode === "real"}
-            aria-label={
-              tradeMode === "real"
-                ? "当前为真实交易，点击切换到模拟交易"
-                : "当前为模拟交易，点击切换到真实交易"
-            }
-            title={
-              tradeMode === "real"
-                ? "当前：真实交易（点击切换为模拟交易）"
-                : "当前：模拟交易（点击切换为真实交易）"
-            }
+            role="group"
+            aria-label="交易模式"
           >
-            <span className="trade-mode-track" aria-hidden="true">
-              <span className="trade-mode-option trade-mode-real">真实交易</span>
-              <span className="trade-mode-option trade-mode-sim">模拟交易</span>
-            </span>
-          </button>
+            <span className="trade-mode-slider" aria-hidden="true" />
+            <button
+              type="button"
+              className={`trade-mode-option trade-mode-option-real${
+                tradeMode === "real" ? " is-active" : ""
+              }`}
+              onClick={() => setTradeMode("real")}
+              aria-pressed={tradeMode === "real"}
+              title={tradeMode === "real" ? "当前：真实交易" : "切换到真实交易"}
+            >
+              真实交易
+            </button>
+            <button
+              type="button"
+              className={`trade-mode-option trade-mode-option-sim${
+                tradeMode === "sim" ? " is-active" : ""
+              }`}
+              onClick={() => setTradeMode("sim")}
+              aria-pressed={tradeMode === "sim"}
+              title={tradeMode === "sim" ? "当前：模拟交易" : "切换到模拟交易"}
+            >
+              模拟交易
+            </button>
+          </div>
         </div>
       </header>
 
