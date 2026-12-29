@@ -18,6 +18,7 @@ import { IntradayChart } from "./IntradayChart";
 import { OrderBook } from "./OrderBook";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
+import type { TradingMode } from "./trading/types";
 
 type Period = "minute" | "five_day" | "day" | "week" | "month";
 type KlinePeriod = Exclude<Period, "minute" | "five_day">;
@@ -406,8 +407,22 @@ function getInitialTheme(): Theme {
   return "dark";
 }
 
+function getInitialTradeMode(): TradingMode {
+  try {
+    const saved = window.localStorage.getItem("tdqt.tradeMode");
+    if (saved === "real" || saved === "sim") {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return "real";
+}
+
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [tradeMode, setTradeMode] = useState<TradingMode>(getInitialTradeMode);
   const [view, setView] = useState<View>("market");
   const [chartMenu, setChartMenu] = useState<{
     x: number;
@@ -465,6 +480,14 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tdqt.tradeMode", tradeMode);
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [tradeMode]);
 
   useEffect(() => {
     try {
@@ -1227,6 +1250,30 @@ export default function App() {
                 <path d="M535.703967 0.057275c273.838778 17.117423 488.294844 240.676458 488.294844 511.441597 0 283.059696-233.64757 512.501128-521.882975 512.501128-231.514514-0.014993-435.382267-149.764703-500.780317-367.85416-5.087748-16.970488 4.808871-34.778604 22.088222-39.764397a33.192307 33.192307 0 0 1 20.250036 0.588739c42.132349 14.926392 86.823565 22.646975 132.64728 22.646975 215.941408 0 391.029901-171.911899 391.029901-383.971025 0-74.236137-21.427515-145.235708-61.191912-206.38264-9.69071-14.911399-5.234683-34.72063 9.940599-44.235418C521.93906 1.366695 528.80702-0.354543 535.703967 0.057275" fill="currentColor" />
               </svg>
             )}
+          </button>
+          <button
+            type="button"
+            className={`trade-mode-toggle is-${tradeMode}`}
+            onClick={() =>
+              setTradeMode((previous) => (previous === "real" ? "sim" : "real"))
+            }
+            role="switch"
+            aria-checked={tradeMode === "real"}
+            aria-label={
+              tradeMode === "real"
+                ? "当前为真实交易，点击切换到模拟交易"
+                : "当前为模拟交易，点击切换到真实交易"
+            }
+            title={
+              tradeMode === "real"
+                ? "当前：真实交易（点击切换为模拟交易）"
+                : "当前：模拟交易（点击切换为真实交易）"
+            }
+          >
+            <span className="trade-mode-track" aria-hidden="true">
+              <span className="trade-mode-option trade-mode-real">真实交易</span>
+              <span className="trade-mode-option trade-mode-sim">模拟交易</span>
+            </span>
           </button>
         </div>
       </header>

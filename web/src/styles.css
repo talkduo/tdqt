@@ -13,6 +13,10 @@
   --down: #26a69a;
   --flat: #9a9a9a;
   --danger: #ef5350;
+  --trade-real: #ff3b3b;
+  --trade-real-soft: rgba(255, 59, 59, 0.16);
+  --trade-sim: #32e875;
+  --trade-sim-soft: rgba(50, 232, 117, 0.16);
   --session-line: rgba(255, 255, 255, 0.38);
   --font-sans: "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei",
@@ -37,6 +41,10 @@
   --session-line: rgba(0, 0, 0, 0.24);
   --flat: #8a8a8a;
   --danger: #d32f2f;
+  --trade-real: #ff1f1f;
+  --trade-real-soft: rgba(255, 31, 31, 0.1);
+  --trade-sim: #12c95c;
+  --trade-sim-soft: rgba(18, 201, 92, 0.12);
   color-scheme: light;
 }
 
@@ -1075,6 +1083,54 @@ button:disabled {
 
 .theme-toggle svg {
   display: block;
+}
+
+.trade-mode-toggle {
+  position: relative;
+  flex: none;
+  width: 78px;
+  height: 24px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--trade-real);
+  background: var(--trade-real-soft);
+  border: 1px solid currentColor;
+  transition: color 0.22s ease, background-color 0.22s ease;
+}
+
+.trade-mode-toggle.is-sim {
+  color: var(--trade-sim);
+  background: var(--trade-sim-soft);
+}
+
+.trade-mode-toggle:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
+
+.trade-mode-track {
+  display: flex;
+  width: 200%;
+  height: 100%;
+  transform: translateX(0);
+  transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.trade-mode-toggle.is-sim .trade-mode-track {
+  transform: translateX(-50%);
+}
+
+.trade-mode-option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 50%;
+  height: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* AI 检索页 */
