@@ -13,12 +13,10 @@
   --down: #26a69a;
   --flat: #9a9a9a;
   --danger: #ef5350;
-  --trade-real: #4da3ff;
-  --trade-real-soft: rgba(77, 163, 255, 0.18);
-  --trade-real-glow: rgba(77, 163, 255, 0.55);
-  --trade-sim: #32e875;
-  --trade-sim-soft: rgba(50, 232, 117, 0.18);
-  --trade-sim-glow: rgba(50, 232, 117, 0.5);
+  --trade-real: #3f86d8;
+  --trade-real-soft: rgba(63, 134, 216, 0.14);
+  --trade-sim: #2da862;
+  --trade-sim-soft: rgba(45, 168, 98, 0.14);
   --session-line: rgba(255, 255, 255, 0.38);
   --font-sans: "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei",
@@ -43,12 +41,10 @@
   --session-line: rgba(0, 0, 0, 0.24);
   --flat: #8a8a8a;
   --danger: #d32f2f;
-  --trade-real: #1677ff;
-  --trade-real-soft: rgba(22, 119, 255, 0.12);
-  --trade-real-glow: rgba(22, 119, 255, 0.35);
-  --trade-sim: #12c95c;
-  --trade-sim-soft: rgba(18, 201, 92, 0.14);
-  --trade-sim-glow: rgba(18, 201, 92, 0.35);
+  --trade-real: #1a66c2;
+  --trade-real-soft: rgba(26, 102, 194, 0.1);
+  --trade-sim: #158f55;
+  --trade-sim-soft: rgba(21, 143, 85, 0.1);
   color-scheme: light;
 }
 
@@ -1109,8 +1105,7 @@ button:disabled {
   width: calc(50% - 2px);
   background: var(--trade-real-soft);
   border-radius: 999px;
-  box-shadow: inset 0 0 0 1px var(--trade-real),
-    0 0 10px -4px var(--trade-real);
+  box-shadow: inset 0 0 0 1px var(--trade-real);
   transform: translateX(0);
   transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1),
     background-color 0.22s ease, box-shadow 0.22s ease;
@@ -1119,8 +1114,7 @@ button:disabled {
 
 .trade-mode-toggle.is-sim .trade-mode-slider {
   background: var(--trade-sim-soft);
-  box-shadow: inset 0 0 0 1px var(--trade-sim),
-    0 0 10px -4px var(--trade-sim);
+  box-shadow: inset 0 0 0 1px var(--trade-sim);
   transform: translateX(100%);
 }
 
@@ -1157,13 +1151,11 @@ button:disabled {
 .trade-mode-option-real.is-active {
   color: var(--trade-real);
   font-weight: 700;
-  text-shadow: 0 0 8px var(--trade-real-glow);
 }
 
 .trade-mode-option-sim.is-active {
   color: var(--trade-sim);
   font-weight: 700;
-  text-shadow: 0 0 8px var(--trade-sim-glow);
 }
 
 /* AI 检索页 */
