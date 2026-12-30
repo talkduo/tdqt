@@ -45,7 +45,6 @@ type Props = {
   enabledMaPeriods?: readonly MaPeriod[];
   priceAdjust?: KlineAdjust;
   fundCurve?: FundCurveMode;
-  onFundCurveChange?: (curve: FundCurveMode) => void;
   showFundStats?: boolean;
   showVolume?: boolean;
   leftCollapsed?: boolean;
@@ -149,7 +148,6 @@ export function SearchKlinePanel({
   enabledMaPeriods,
   priceAdjust = "none",
   fundCurve,
-  onFundCurveChange,
   showFundStats = true,
   showVolume = true,
   leftCollapsed = false,
@@ -341,7 +339,6 @@ export function SearchKlinePanel({
             to={quick?.to ?? null}
             theme={theme}
             curve={fundCurve}
-            onCurveChange={onFundCurveChange}
             showStats={showFundStats}
           />
         ) : intradayMode ? (

@@ -961,12 +961,6 @@ button:disabled {
   font-weight: 600;
 }
 
-.fund-curve-switch button {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 11px;
-}
-
 .fund-nav-stats {
   color: var(--muted);
 }

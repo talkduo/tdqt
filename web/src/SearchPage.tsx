@@ -28,7 +28,6 @@ type SearchPageProps = {
   enabledMaPeriods?: readonly MaPeriod[];
   priceAdjust?: KlineAdjust;
   fundCurve?: FundCurveMode;
-  onFundCurveChange?: (curve: FundCurveMode) => void;
   showFundStats?: boolean;
   showVolume?: boolean;
   onWatchAdded: () => void;
@@ -183,7 +182,6 @@ export function SearchPage({
   enabledMaPeriods,
   priceAdjust,
   fundCurve,
-  onFundCurveChange,
   showFundStats,
   showVolume,
   onWatchAdded,
@@ -1022,7 +1020,6 @@ export function SearchPage({
               enabledMaPeriods={enabledMaPeriods}
               priceAdjust={priceAdjust}
               fundCurve={fundCurve}
-              onFundCurveChange={onFundCurveChange}
               showFundStats={showFundStats}
               showVolume={showVolume}
               leftCollapsed={!leftVisible}

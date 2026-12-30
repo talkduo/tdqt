@@ -2015,7 +2015,6 @@ export default function App() {
           enabledMaPeriods={enabledMaPeriods}
           priceAdjust={priceAdjust}
           fundCurve={fundCurve}
-          onFundCurveChange={setFundCurve}
           showFundStats={showFundStats}
           showVolume={showVolume}
           onWatchAdded={() => {
@@ -2611,7 +2610,6 @@ export default function App() {
                     to={rangeEnd}
                     theme={theme}
                     curve={fundCurve}
-                    onCurveChange={setFundCurve}
                     showStats={showFundStats}
                   />
                 ) : isKlinePeriod(period) && !isIntradayRange(rangeKey) ? (

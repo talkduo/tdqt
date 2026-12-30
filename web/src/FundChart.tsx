@@ -23,7 +23,6 @@ type Props = {
   to: string | null;
   theme: Theme;
   curve?: FundCurveMode;
-  onCurveChange?: (curve: FundCurveMode) => void;
   showStats?: boolean;
 };
 
@@ -100,7 +99,6 @@ export function FundChart({
   to,
   theme,
   curve: curveProp,
-  onCurveChange,
   showStats = true,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -116,21 +114,7 @@ export function FundChart({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [localCurve, setLocalCurve] = useState<CurveKey>("accumulated");
-  const curve = curveProp ?? localCurve;
-  const setCurve = (next: CurveKey) => {
-    if (onCurveChange) {
-      onCurveChange(next);
-    } else {
-      setLocalCurve(next);
-    }
-  };
-
-  useEffect(() => {
-    if (curveProp === undefined) {
-      setLocalCurve("accumulated");
-    }
-  }, [code, curveProp]);
+  const curve = curveProp ?? "accumulated";
 
   const hasAccumulated = useMemo(
     () =>
@@ -432,38 +416,6 @@ export function FundChart({
     <div className="candle-wrap intraday-wrap">
       <div className="candle-legend">
         <div className="legend-row fund-nav-legend">
-          <span className="legend-date">
-            {effectiveCurve === "accumulated"
-              ? "累计净值走势"
-              : curve === "accumulated" && !hasAccumulated && items.length > 0
-                ? "单位净值走势（暂无累计净值）"
-                : "单位净值走势"}
-          </span>
-          <div
-            className="segmented fund-curve-switch"
-            role="group"
-            aria-label="净值曲线"
-          >
-            <button
-              type="button"
-              className={curve === "nav" ? "active" : undefined}
-              onClick={() => setCurve("nav")}
-            >
-              单位净值
-            </button>
-            <button
-              type="button"
-              className={curve === "accumulated" ? "active" : undefined}
-              title={
-                hasAccumulated
-                  ? "累计净值走势"
-                  : "暂无累计净值数据，当前按单位净值展示"
-              }
-              onClick={() => setCurve("accumulated")}
-            >
-              累计净值
-            </button>
-          </div>
           {active ? (
             <>
               <span>
