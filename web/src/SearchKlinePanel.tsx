@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 
-import { api, type AiSearchItem, type Kline } from "./api";
+import {
+  api,
+  type AiSearchItem,
+  type FundCurveMode,
+  type Kline,
+  type KlineAdjust,
+} from "./api";
 import { CandleChart, type MaPeriod } from "./CandleChart";
 import { FundChart } from "./FundChart";
 import { IntradayChart, type IntradayMode } from "./IntradayChart";
@@ -37,6 +43,10 @@ type Props = {
   sessionSplit?: boolean;
   showBreakData?: boolean;
   enabledMaPeriods?: readonly MaPeriod[];
+  priceAdjust?: KlineAdjust;
+  fundCurve?: FundCurveMode;
+  onFundCurveChange?: (curve: FundCurveMode) => void;
+  showFundStats?: boolean;
   leftCollapsed?: boolean;
   onExpandLeft?: () => void;
   onSelect: (item: AiSearchItem) => void;
@@ -136,6 +146,10 @@ export function SearchKlinePanel({
   sessionSplit = true,
   showBreakData = true,
   enabledMaPeriods,
+  priceAdjust = "none",
+  fundCurve,
+  onFundCurveChange,
+  showFundStats = true,
   leftCollapsed = false,
   onExpandLeft,
   onSelect,
@@ -179,7 +193,7 @@ export function SearchKlinePanel({
     setError(null);
 
     api
-      .klines(item.code, { period, full: true })
+      .klines(item.code, { period, adjust: priceAdjust, full: true })
       .then((result) => {
         if (cancelled) {
           return;
@@ -202,7 +216,7 @@ export function SearchKlinePanel({
     return () => {
       cancelled = true;
     };
-  }, [item.code, period, intradayMode, isFund]);
+  }, [item.code, period, priceAdjust, intradayMode, isFund]);
 
   const index = items.findIndex((entry) => entry.code === item.code);
   const periodLabel =
@@ -324,6 +338,9 @@ export function SearchKlinePanel({
             from={quick?.from ?? null}
             to={quick?.to ?? null}
             theme={theme}
+            curve={fundCurve}
+            onCurveChange={onFundCurveChange}
+            showStats={showFundStats}
           />
         ) : intradayMode ? (
           <IntradayChart
@@ -341,7 +358,7 @@ export function SearchKlinePanel({
             error={error}
             periodLabel={periodLabel}
             theme={theme}
-            viewKey={`search|${item.code}|${period}|${rangeKey}`}
+            viewKey={`search|${item.code}|${period}|${priceAdjust}|${rangeKey}`}
             liveQuote={null}
             rangeStart={quick?.from ?? null}
             rangeEnd={quick?.to ?? null}

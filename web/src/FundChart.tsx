@@ -12,7 +12,7 @@ import {
   type Time,
 } from "lightweight-charts";
 
-import { api, type FundNavPoint } from "./api";
+import { api, type FundCurveMode, type FundNavPoint } from "./api";
 import { formatAxisTime, formatCrosshairTime } from "./chartTime";
 
 type Theme = "light" | "dark";
@@ -22,9 +22,12 @@ type Props = {
   from: string | null;
   to: string | null;
   theme: Theme;
+  curve?: FundCurveMode;
+  onCurveChange?: (curve: FundCurveMode) => void;
+  showStats?: boolean;
 };
 
-type CurveKey = "nav" | "accumulated";
+type CurveKey = FundCurveMode;
 
 function pointValue(point: FundNavPoint, curve: CurveKey): number {
   if (
@@ -84,7 +87,15 @@ function toneClass(value: number | null | undefined): string {
   return value > 0 ? "up" : value < 0 ? "down" : "flat";
 }
 
-export function FundChart({ code, from, to, theme }: Props) {
+export function FundChart({
+  code,
+  from,
+  to,
+  theme,
+  curve: curveProp,
+  onCurveChange,
+  showStats = true,
+}: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const lineRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -98,11 +109,21 @@ export function FundChart({ code, from, to, theme }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [curve, setCurve] = useState<CurveKey>("nav");
+  const [localCurve, setLocalCurve] = useState<CurveKey>("nav");
+  const curve = curveProp ?? localCurve;
+  const setCurve = (next: CurveKey) => {
+    if (onCurveChange) {
+      onCurveChange(next);
+    } else {
+      setLocalCurve(next);
+    }
+  };
 
   useEffect(() => {
-    setCurve("nav");
-  }, [code]);
+    if (curveProp === undefined) {
+      setLocalCurve("nav");
+    }
+  }, [code, curveProp]);
 
   const hasAccumulated = useMemo(
     () =>
@@ -429,7 +450,7 @@ export function FundChart({ code, from, to, theme }: Props) {
             <span className="legend-empty">基金净值走势</span>
           )}
         </div>
-        {rangeStats && !loading && !error && (
+        {rangeStats && showStats && !loading && !error && (
           <div className="legend-row fund-nav-stats">
             <span>
               区间涨幅{" "}

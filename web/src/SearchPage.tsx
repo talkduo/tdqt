@@ -14,6 +14,7 @@ import {
   type SearchTaskEvent,
   type SearchTaskSummary,
 } from "./api";
+import type { FundCurveMode, KlineAdjust } from "./api";
 import type { MaPeriod } from "./CandleChart";
 import { SearchKlinePanel } from "./SearchKlinePanel";
 
@@ -25,6 +26,10 @@ type SearchPageProps = {
   sessionSplit: boolean;
   showBreakData: boolean;
   enabledMaPeriods?: readonly MaPeriod[];
+  priceAdjust?: KlineAdjust;
+  fundCurve?: FundCurveMode;
+  onFundCurveChange?: (curve: FundCurveMode) => void;
+  showFundStats?: boolean;
   onWatchAdded: () => void;
   onOpenSettings: () => void;
 };
@@ -175,6 +180,10 @@ export function SearchPage({
   sessionSplit,
   showBreakData,
   enabledMaPeriods,
+  priceAdjust,
+  fundCurve,
+  onFundCurveChange,
+  showFundStats,
   onWatchAdded,
   onOpenSettings,
 }: SearchPageProps) {
@@ -1009,6 +1018,10 @@ export function SearchPage({
               sessionSplit={sessionSplit}
               showBreakData={showBreakData}
               enabledMaPeriods={enabledMaPeriods}
+              priceAdjust={priceAdjust}
+              fundCurve={fundCurve}
+              onFundCurveChange={onFundCurveChange}
+              showFundStats={showFundStats}
               leftCollapsed={!leftVisible}
               onExpandLeft={() => setLeftClosed(false)}
               onSelect={(next) => openPreview(next.code)}

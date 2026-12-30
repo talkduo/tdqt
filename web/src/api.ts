@@ -287,6 +287,10 @@ export type ChartChatResult = {
   steps: AiSearchStep[];
 };
 
+export type KlineAdjust = "none" | "qfq" | "hfq";
+
+export type FundCurveMode = "nav" | "accumulated";
+
 export type KlineResult = {
   code: string;
   period: string;

@@ -4,9 +4,11 @@ import {
   api,
   type AlertDirection,
   type AlertRule,
+  type FundCurveMode,
   type FundSearchItem,
   type StockSearchItem,
   type Kline,
+  type KlineAdjust,
   type Quote,
   type QuotesStreamPayload,
   type WatchItem,
@@ -424,6 +426,48 @@ function getInitialTradeMode(): TradingMode {
   return "real";
 }
 
+function getInitialPriceAdjust(): KlineAdjust {
+  try {
+    const saved = window.localStorage.getItem("tdqt.adjust");
+    if (saved === "none" || saved === "qfq" || saved === "hfq") {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return "none";
+}
+
+function getInitialFundCurve(): FundCurveMode {
+  try {
+    const saved = window.localStorage.getItem("tdqt.fundCurve");
+    if (saved === "nav" || saved === "accumulated") {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return "nav";
+}
+
+function getInitialBoolean(key: string, fallback: boolean): boolean {
+  try {
+    const saved = window.localStorage.getItem(key);
+    if (saved === "1") {
+      return true;
+    }
+    if (saved === "0") {
+      return false;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return fallback;
+}
+
 function getInitialMaPeriods(): MaPeriod[] {
   try {
     const saved = window.localStorage.getItem("tdqt.maPeriods");
@@ -460,6 +504,18 @@ export default function App() {
   const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
   const [showOrderBook, setShowOrderBook] = useState(getInitialShowOrderBook);
+  const [priceAdjust, setPriceAdjust] = useState<KlineAdjust>(
+    getInitialPriceAdjust
+  );
+  const [fundCurve, setFundCurve] = useState<FundCurveMode>(
+    getInitialFundCurve
+  );
+  const [showFundStats, setShowFundStats] = useState(() =>
+    getInitialBoolean("tdqt.fundStats", true)
+  );
+  const [showExchangePremium, setShowExchangePremium] = useState(() =>
+    getInitialBoolean("tdqt.exchangePremium", true)
+  );
   const [fundSuggestions, setFundSuggestions] = useState<FundSearchItem[]>([]);
   const [stockSuggestions, setStockSuggestions] = useState<StockSearchItem[]>([]);
   const [sessionSplit, setSessionSplit] = useState(true);
@@ -559,6 +615,20 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [showOrderBook]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tdqt.adjust", priceAdjust);
+      window.localStorage.setItem("tdqt.fundCurve", fundCurve);
+      window.localStorage.setItem("tdqt.fundStats", showFundStats ? "1" : "0");
+      window.localStorage.setItem(
+        "tdqt.exchangePremium",
+        showExchangePremium ? "1" : "0"
+      );
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [priceAdjust, fundCurve, showFundStats, showExchangePremium]);
 
   const loadWatchlist = useCallback(async (silent = false) => {
     if (!silent) {
@@ -864,7 +934,7 @@ export default function App() {
 
     // 首次加载该股票/周期的全部历史 K 线（后端 SQLite 本地缓存），前端只拉一次
     api
-      .klines(selectedCode, { period, full: true })
+      .klines(selectedCode, { period, adjust: priceAdjust, full: true })
       .then((response) => {
         if (!cancelled) {
           klinesRef.current = response.items;
@@ -887,7 +957,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedCode, period, isOffExchangeView]);
+  }, [selectedCode, period, priceAdjust, isOffExchangeView]);
 
   useEffect(() => {
     if (!selectedCode || isOffExchangeView || !isKlinePeriod(period)) {
@@ -915,6 +985,7 @@ export default function App() {
       api
         .klines(selectedCode, {
           period,
+          adjust: priceAdjust,
           from: toDateInput(fromDate),
           to: toDateInput(new Date()),
         })
@@ -949,7 +1020,7 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [selectedCode, period, isOffExchangeView]);
+  }, [selectedCode, period, priceAdjust, isOffExchangeView]);
 
   function handleLeftResizeStart(event: ReactMouseEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -1224,7 +1295,7 @@ export default function App() {
     isIntradayRange(rangeKey) || rangeKey === "ALL" ? null : currentRange.from;
   const rangeEnd =
     isIntradayRange(rangeKey) || rangeKey === "ALL" ? null : currentRange.to;
-  const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
+  const viewKey = `${selectedCode}|${period}|${priceAdjust}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
   useEffect(() => {
     if (isOffExchangeView && !fundRangeKeys.includes(rangeKey)) {
       setRangeKey("3M");
@@ -1279,6 +1350,7 @@ export default function App() {
               </button>
               {viewMenuOpen && (
                 <div className="view-menu" role="menu">
+                  <div className="view-menu-title">通用</div>
                   <label className="view-menu-item">
                     <input
                       type="checkbox"
@@ -1299,8 +1371,42 @@ export default function App() {
                       <span>显示休市时数据</span>
                     </label>
                   )}
+                  <label className="view-menu-item">
+                    <input
+                      type="checkbox"
+                      checked={showOrderBook}
+                      onChange={(event) =>
+                        setShowOrderBook(event.target.checked)
+                      }
+                    />
+                    <span>显示盘口</span>
+                  </label>
+
                   <div className="view-menu-divider" role="separator" />
                   <div className="view-menu-title">股票</div>
+                  <div className="view-menu-field">
+                    <span className="view-menu-field-label">复权</span>
+                    <div className="view-menu-options">
+                      {(
+                        [
+                          { value: "none", label: "不复权" },
+                          { value: "qfq", label: "前复权" },
+                          { value: "hfq", label: "后复权" },
+                        ] as Array<{ value: KlineAdjust; label: string }>
+                      ).map((option) => (
+                        <label key={option.value} className="view-menu-radio">
+                          <input
+                            type="radio"
+                            name="price-adjust"
+                            checked={priceAdjust === option.value}
+                            onChange={() => setPriceAdjust(option.value)}
+                          />
+                          <span>{option.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="view-menu-subtitle">均线</div>
                   {MA_PERIODS.map((period) => (
                     <label
                       key={period}
@@ -1324,6 +1430,54 @@ export default function App() {
                       <span>{period}日移动平均线</span>
                     </label>
                   ))}
+
+                  <div className="view-menu-divider" role="separator" />
+                  <div className="view-menu-title">基金</div>
+                  <div className="view-menu-subtitle">场内</div>
+                  <label className="view-menu-item view-menu-sub">
+                    <input
+                      type="checkbox"
+                      checked={showExchangePremium}
+                      onChange={(event) =>
+                        setShowExchangePremium(event.target.checked)
+                      }
+                    />
+                    <span>显示折溢价率</span>
+                  </label>
+                  <div className="view-menu-subtitle">场外</div>
+                  <div className="view-menu-field">
+                    <span className="view-menu-field-label">净值曲线</span>
+                    <div className="view-menu-options">
+                      <label className="view-menu-radio">
+                        <input
+                          type="radio"
+                          name="fund-curve"
+                          checked={fundCurve === "nav"}
+                          onChange={() => setFundCurve("nav")}
+                        />
+                        <span>单位净值</span>
+                      </label>
+                      <label className="view-menu-radio">
+                        <input
+                          type="radio"
+                          name="fund-curve"
+                          checked={fundCurve === "accumulated"}
+                          onChange={() => setFundCurve("accumulated")}
+                        />
+                        <span>累计净值</span>
+                      </label>
+                    </div>
+                  </div>
+                  <label className="view-menu-item view-menu-sub">
+                    <input
+                      type="checkbox"
+                      checked={showFundStats}
+                      onChange={(event) =>
+                        setShowFundStats(event.target.checked)
+                      }
+                    />
+                    <span>显示区间涨幅/回撤</span>
+                  </label>
                 </div>
               )}
             </div>
@@ -1415,6 +1569,10 @@ export default function App() {
           sessionSplit={sessionSplit}
           showBreakData={showBreakData}
           enabledMaPeriods={enabledMaPeriods}
+          priceAdjust={priceAdjust}
+          fundCurve={fundCurve}
+          onFundCurveChange={setFundCurve}
+          showFundStats={showFundStats}
           onWatchAdded={() => {
             void loadWatchlist();
             void loadAlertState();
@@ -1823,6 +1981,7 @@ export default function App() {
               {[
                 ...buildQuoteStats(selectedItem.quote, selectedItem.code),
                 ...(selectedIsExchangeFund &&
+                showExchangePremium &&
                 exchangeFundNav &&
                 selectedItem.quote?.now
                   ? (() => {
@@ -1975,6 +2134,9 @@ export default function App() {
                     from={rangeStart}
                     to={rangeEnd}
                     theme={theme}
+                    curve={fundCurve}
+                    onCurveChange={setFundCurve}
+                    showStats={showFundStats}
                   />
                 ) : isKlinePeriod(period) && !isIntradayRange(rangeKey) ? (
                   <CandleChart
@@ -2032,6 +2194,7 @@ export default function App() {
                 from: rangeKey === "ALL" ? "" : currentRange.from,
                 to: rangeKey === "ALL" ? "" : currentRange.to,
                 isFund: isOffExchangeView,
+                adjust: isOffExchangeView ? "none" : priceAdjust,
               }}
               onClose={() => {
                 setChatOpen(false);

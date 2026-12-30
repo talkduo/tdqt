@@ -13,6 +13,7 @@ import {
   api,
   type AiSearchStep,
   type ChatSessionMessage,
+  type KlineAdjust,
 } from "./api";
 
 export type ChartChatContext = {
@@ -22,6 +23,7 @@ export type ChartChatContext = {
   from: string;
   to: string;
   isFund?: boolean;
+  adjust?: KlineAdjust;
 };
 
 type Message = ChatSessionMessage & {
@@ -192,7 +194,7 @@ export function ChartChat({ context, onClose, onCollapsedChange }: ChartChatProp
         code: requestContext.code,
         name: requestContext.name,
         period: requestContext.period,
-        adjust: "none",
+        adjust: context.adjust ?? "none",
         from: requestContext.from,
         to: requestContext.to,
         messages: nextMessages.map(({ role, content }) => ({ role, content })),

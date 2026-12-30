@@ -540,7 +540,9 @@ button:disabled {
   top: calc(100% + 4px);
   right: 0;
   z-index: 45;
-  min-width: 164px;
+  min-width: 236px;
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   padding: 4px 0;
   background: var(--bg);
   border: 1px solid var(--border-strong);
@@ -582,8 +584,56 @@ button:disabled {
 .view-menu-title {
   padding: 4px 12px 2px;
   font-size: 11px;
+  font-weight: 600;
   color: var(--muted);
   letter-spacing: 0.5px;
+}
+
+.view-menu-subtitle {
+  padding: 4px 12px 2px 24px;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.5px;
+}
+
+.view-menu-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 12px 6px 24px;
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.view-menu-field-label {
+  padding-top: 1px;
+  color: var(--muted);
+}
+
+.view-menu-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.view-menu-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.view-menu-radio:hover {
+  color: var(--text);
+}
+
+.view-menu-radio input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--text);
 }
 
 .segmented {
