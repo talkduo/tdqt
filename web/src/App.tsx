@@ -595,6 +595,9 @@ export default function App() {
   const [lastLiveAt, setLastLiveAt] = useState<number | null>(null);
   const [offlineStream, setOfflineStream] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
+  const [networkOnline, setNetworkOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine
+  );
   const [streamState, setStreamState] = useState<StreamState>("connecting");
   const [liveQuote, setLiveQuote] = useState<Quote | null>(null);
   const [klineCode, setKlineCode] = useState("");
@@ -1094,6 +1097,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const handleOnline = () => setNetworkOnline(true);
+    const handleOffline = () => setNetworkOnline(false);
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    setNetworkOnline(navigator.onLine);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!selectedCode) {
       return;
     }
@@ -1527,16 +1544,17 @@ export default function App() {
     alerts.filter((rule) => rule.enabled).map((rule) => rule.code)
   );
   const liveFresh =
+    networkOnline &&
     streamState === "live" &&
     !offlineStream &&
     lastLiveAt !== null &&
     clockNow - lastLiveAt <= 10_000;
   const displayCacheTime = cacheUpdatedAt ?? lastLiveAt;
+  const forceOffline =
+    !networkOnline || streamState === "reconnecting" || offlineStream;
   const statusClass = liveFresh
     ? "updated-at is-live"
-    : displayCacheTime !== null ||
-        streamState === "reconnecting" ||
-        offlineStream
+    : displayCacheTime !== null || forceOffline
       ? "updated-at is-offline"
       : "updated-at";
   const statusText =
@@ -1544,7 +1562,7 @@ export default function App() {
       ? `实时行情 ${formatClock(new Date(lastLiveAt))}`
       : displayCacheTime !== null
         ? `离线缓存 ${formatClock(new Date(displayCacheTime))}`
-        : streamState === "reconnecting" || offlineStream
+        : forceOffline
           ? "离线缓存 --:--:--"
           : "正在连接实时行情";
   const statusTitle = liveFresh
