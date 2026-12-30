@@ -38,7 +38,6 @@ type RangeKey =
   | "ALL"
   | "custom";
 type Theme = "light" | "dark";
-type FundView = "exchange" | "offExchange";
 type StreamState = "connecting" | "live" | "reconnecting";
 type View = "market" | "search" | "settings";
 
@@ -444,23 +443,9 @@ function getInitialMaPeriods(): MaPeriod[] {
   return [...MA_PERIODS];
 }
 
-function getInitialFundView(): FundView {
-  try {
-    const saved = window.localStorage.getItem("tdqt.fundView");
-    if (saved === "exchange" || saved === "offExchange") {
-      return saved;
-    }
-  } catch {
-    // 忽略本地存储不可用的情况
-  }
-
-  return "exchange";
-}
-
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [tradeMode, setTradeMode] = useState<TradingMode>(getInitialTradeMode);
-  const [fundView, setFundView] = useState<FundView>(getInitialFundView);
   const [enabledMaPeriods, setEnabledMaPeriods] = useState<MaPeriod[]>(
     getInitialMaPeriods
   );
@@ -533,14 +518,6 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [tradeMode]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem("tdqt.fundView", fundView);
-    } catch {
-      // 忽略本地存储不可用的情况
-    }
-  }, [fundView]);
 
   useEffect(() => {
     try {
@@ -662,19 +639,13 @@ export default function App() {
   const isFundSelected =
     selectedItem?.market === "OF" ||
     isFundCode(selectedItem?.code ?? "");
-  const selectedIsFundAsset =
-    Boolean(selectedItem) &&
-    (selectedItem?.assetType === "fund" ||
-      isFundSelected ||
-      isFundCode(selectedItem?.code ?? ""));
   const selectedIsExchangeFund =
-    selectedIsFundAsset &&
+    Boolean(selectedItem) &&
+    selectedItem?.assetType === "fund" &&
     !isFundSelected &&
     !isFundCode(selectedItem?.code ?? "");
-  const isOffExchangeView =
-    selectedIsFundAsset &&
-    (isFundSelected ||
-      (selectedIsExchangeFund && fundView === "offExchange"));
+  // 场外基金按基金类型自动使用净值视图，场内基金与股票使用行情视图
+  const isOffExchangeView = isFundSelected;
   const fundChartCode = selectedItem
     ? selectedItem.code.replace(/^(OF|SH|SZ)/, "")
     : "";
@@ -682,7 +653,7 @@ export default function App() {
   useEffect(() => {
     setExchangeFundNav(null);
 
-    if (!selectedCode || !selectedIsExchangeFund || fundView !== "exchange") {
+    if (!selectedCode || !selectedIsExchangeFund) {
       return;
     }
 
@@ -714,7 +685,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedCode, selectedIsExchangeFund, fundView]);
+  }, [selectedCode, selectedIsExchangeFund]);
 
   const applyRealtimeQuotes = useCallback((payload: QuotesStreamPayload) => {
     const updateMap = new Map(payload.items.map((item) => [item.code, item]));
@@ -1329,26 +1300,6 @@ export default function App() {
                     </label>
                   )}
                   <div className="view-menu-divider" role="separator" />
-                  <div className="view-menu-title">基金</div>
-                  <label className="view-menu-item view-menu-sub">
-                    <input
-                      type="radio"
-                      name="fund-view"
-                      checked={fundView === "exchange"}
-                      onChange={() => setFundView("exchange")}
-                    />
-                    <span>场内</span>
-                  </label>
-                  <label className="view-menu-item view-menu-sub">
-                    <input
-                      type="radio"
-                      name="fund-view"
-                      checked={fundView === "offExchange"}
-                      onChange={() => setFundView("offExchange")}
-                    />
-                    <span>场外</span>
-                  </label>
-                  <div className="view-menu-divider" role="separator" />
                   <div className="view-menu-title">股票</div>
                   {MA_PERIODS.map((period) => (
                     <label
@@ -1867,7 +1818,7 @@ export default function App() {
             </div>
           </div>
 
-          {selectedItem && !(selectedIsExchangeFund && fundView === "offExchange") && (
+          {selectedItem && (
             <div className="quote-stats" aria-label="行情数据">
               {[
                 ...buildQuoteStats(selectedItem.quote, selectedItem.code),
