@@ -397,6 +397,26 @@ function formatClock(date: Date): string {
   });
 }
 
+function latestQuoteCacheTime(
+  items: Array<{ quoteUpdatedAt?: string | null }>
+): number | null {
+  let latest: number | null = null;
+
+  for (const item of items) {
+    if (!item.quoteUpdatedAt) {
+      continue;
+    }
+
+    const time = Date.parse(item.quoteUpdatedAt);
+
+    if (Number.isFinite(time) && (latest === null || time > latest)) {
+      latest = time;
+    }
+  }
+
+  return latest;
+}
+
 function getInitialSelected(): string {
   try {
     return window.localStorage.getItem("tdqt.selected") || "";
@@ -571,7 +591,10 @@ export default function App() {
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<number | null>(null);
+  const [lastLiveAt, setLastLiveAt] = useState<number | null>(null);
+  const [offlineStream, setOfflineStream] = useState(false);
+  const [clockNow, setClockNow] = useState(() => Date.now());
   const [streamState, setStreamState] = useState<StreamState>("connecting");
   const [liveQuote, setLiveQuote] = useState<Quote | null>(null);
   const [klineCode, setKlineCode] = useState("");
@@ -702,7 +725,12 @@ export default function App() {
     try {
       const response = await api.listWatchlist();
       setItems(response.items);
-      setLastUpdated(new Date());
+      const cacheTime = latestQuoteCacheTime(response.items);
+      if (cacheTime !== null) {
+        setCacheUpdatedAt((previous) =>
+          previous === null ? cacheTime : Math.max(previous, cacheTime)
+        );
+      }
       setListError(null);
       setSelectedCode((previous) => {
         if (previous && response.items.some((item) => item.code === previous)) {
@@ -904,6 +932,26 @@ export default function App() {
 
   const applyRealtimeQuotes = useCallback((payload: QuotesStreamPayload) => {
     const updateMap = new Map(payload.items.map((item) => [item.code, item]));
+    const payloadCacheTime = latestQuoteCacheTime(payload.items);
+
+    if (payloadCacheTime !== null) {
+      setCacheUpdatedAt((previous) =>
+        previous === null
+          ? payloadCacheTime
+          : Math.max(previous, payloadCacheTime)
+      );
+    }
+
+    const hasFreshQuotes = payload.items.some((item) => Boolean(item.quote));
+
+    if (payload.items.length === 0 || hasFreshQuotes) {
+      setOfflineStream(false);
+      setLastLiveAt(Date.now());
+      setClockNow(Date.now());
+    } else {
+      // 本轮没有任何新报价，保留已有缓存行情并标记离线缓存
+      setOfflineStream(true);
+    }
 
     setItems((previous) =>
       previous.map((item) => {
@@ -918,14 +966,18 @@ export default function App() {
             ...item,
             name: update.quote.name || item.name,
             quote: update.quote,
+            quoteUpdatedAt: update.quoteUpdatedAt ?? item.quoteUpdatedAt,
             error: null,
           };
         }
 
-        return { ...item, quote: null, error: update.error ?? item.error };
+        return {
+          ...item,
+          quoteUpdatedAt: update.quoteUpdatedAt ?? item.quoteUpdatedAt,
+          error: update.error ?? item.error,
+        };
       })
     );
-    setLastUpdated(new Date());
 
     const code = selectedCodeRef.current;
 
@@ -1035,6 +1087,11 @@ export default function App() {
 
     return () => window.clearInterval(timer);
   }, [streamState, loadWatchlist]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!selectedCode) {
@@ -1469,6 +1526,32 @@ export default function App() {
   const alertCodes = new Set(
     alerts.filter((rule) => rule.enabled).map((rule) => rule.code)
   );
+  const liveFresh =
+    streamState === "live" &&
+    !offlineStream &&
+    lastLiveAt !== null &&
+    clockNow - lastLiveAt <= 10_000;
+  const displayCacheTime = cacheUpdatedAt ?? lastLiveAt;
+  const statusClass = liveFresh
+    ? "updated-at is-live"
+    : displayCacheTime !== null ||
+        streamState === "reconnecting" ||
+        offlineStream
+      ? "updated-at is-offline"
+      : "updated-at";
+  const statusText =
+    liveFresh && lastLiveAt !== null
+      ? `实时行情 ${formatClock(new Date(lastLiveAt))}`
+      : displayCacheTime !== null
+        ? `离线缓存 ${formatClock(new Date(displayCacheTime))}`
+        : streamState === "reconnecting" || offlineStream
+          ? "离线缓存 --:--:--"
+          : "正在连接实时行情";
+  const statusTitle = liveFresh
+    ? "实时行情正常"
+    : displayCacheTime !== null
+      ? "无法获取新数据，显示最新缓存行情"
+      : "尚未获取到实时行情";
 
   return (
     <div className="app-shell">
@@ -1771,12 +1854,8 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
-          <span className="updated-at">
-            {streamState === "live"
-              ? `实时行情 ${lastUpdated ? formatClock(lastUpdated) : "--:--:--"}`
-              : streamState === "reconnecting"
-                ? "实时连接重连中"
-                : "正在连接实时行情"}
+          <span className={statusClass} title={statusTitle}>
+            {statusText}
           </span>
           <button
             type="button"

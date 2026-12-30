@@ -135,11 +135,38 @@ button:disabled {
 }
 
 .updated-at {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.updated-at::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.updated-at.is-live {
+  color: #22c55e;
+}
+
+.updated-at.is-offline {
+  color: #ef4444;
+}
+
+[data-theme="light"] .updated-at.is-live {
+  color: #16a34a;
+}
+
+[data-theme="light"] .updated-at.is-offline {
+  color: #dc2626;
 }
 
 .text-action {

@@ -97,6 +97,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
           assetType: resolveAssetType(row.code, fundMap),
           createdAt: row.created_at,
           quote: entry?.quote ?? null,
+          quoteUpdatedAt: entry?.updatedAt ?? null,
           error: null,
         };
       })

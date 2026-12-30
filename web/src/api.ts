@@ -108,6 +108,7 @@ export type WatchItem = {
   assetType?: "stock" | "fund";
   createdAt: string;
   quote: Quote | null;
+  quoteUpdatedAt?: string | null;
   error: string | null;
 };
 
@@ -124,6 +125,7 @@ export type Kline = {
 export type QuoteStreamItem = {
   code: string;
   quote: Quote | null;
+  quoteUpdatedAt?: string | null;
   error: string | null;
 };
 

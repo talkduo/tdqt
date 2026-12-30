@@ -89,14 +89,14 @@ function parseDetail(detail: string | null): Partial<Quote> {
 
 const refreshing = new Map<string, Promise<Record<string, QuoteResult>>>();
 
-export function saveQuotes(quotes: Array<Quote | null | undefined>): void {
+export function saveQuotes(quotes: Array<Quote | null | undefined>): string | null {
   const valid = quotes.filter(
     (quote): quote is Quote =>
       Boolean(quote && quote.code && Number.isFinite(quote.now))
   );
 
   if (valid.length === 0) {
-    return;
+    return null;
   }
 
   const db = getRawDatabase();
@@ -138,6 +138,8 @@ export function saveQuotes(quotes: Array<Quote | null | undefined>): void {
     db.exec("ROLLBACK");
     throw error;
   }
+
+  return updatedAt;
 }
 
 export async function getCachedQuotes(

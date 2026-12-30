@@ -1,11 +1,16 @@
 import { evaluateAlerts } from "./alerts";
 import { query } from "./db";
-import { saveQuotes } from "./quoteCache";
+import {
+  getCachedQuotes,
+  saveQuotes,
+  type CachedQuoteEntry,
+} from "./quoteCache";
 import { fetchQuotesFast, type Quote, type QuoteResult } from "./stocks";
 
 export type RealtimeQuoteItem = {
   code: string;
   quote: Quote | null;
+  quoteUpdatedAt: string | null;
   error: string | null;
 };
 
@@ -125,6 +130,11 @@ class RealtimeHub {
           );
         }
 
+        const cachedEntries: Record<string, CachedQuoteEntry> =
+          hasSubscribers && codes.length > 0
+            ? await getCachedQuotes(codes).catch(() => ({}))
+            : {};
+
         if (hasSubscribers) {
           // 自选为空时也推送空列表，便于客户端同步外部变更（如清空自选）
           const payload: QuotesPayload = {
@@ -133,6 +143,7 @@ class RealtimeHub {
             items: codes.map((code) => ({
               code,
               quote: quoteMap[code]?.quote ?? null,
+              quoteUpdatedAt: cachedEntries[code]?.updatedAt ?? null,
               error: quoteMap[code]?.error ?? null,
             })),
           };
