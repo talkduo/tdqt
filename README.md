@@ -78,6 +78,35 @@ web/                   React 前端与图表、交易页面
 docs/screenshots/      README 实例图
 ```
 
+## 开源项目声明
+
+感谢以下开源项目（本项目使用了它们的代码、库或运行时）：
+
+| 开源项目 | 用途 | 许可证 |
+| --- | --- | --- |
+| [React](https://github.com/facebook/react) / [React DOM](https://github.com/facebook/react) | 前端界面框架 | MIT |
+| [Vite](https://github.com/vitejs/vite) | 前端构建与开发服务器 | MIT |
+| [TypeScript](https://github.com/microsoft/TypeScript) | 前后端类型系统 | Apache-2.0 |
+| [lightweight-charts](https://github.com/tradingview/lightweight-charts) | K 线、分时与基金净值图表 | Apache-2.0 |
+| [marked](https://github.com/markedjs/marked) | Markdown 渲染（AI 回复） | MIT |
+| [DOMPurify](https://github.com/cure53/DOMPurify) | HTML 内容安全过滤 | MPL-2.0 OR Apache-2.0 |
+| [SheetJS xlsx](https://github.com/SheetJS/sheetjs) | 交易记录 Excel 导入导出 | Apache-2.0 |
+| [Fastify](https://github.com/fastify/fastify) / [@fastify/static](https://github.com/fastify/fastify-static) | 后端 HTTP 服务与静态资源托管 | MIT |
+| [Nodemailer](https://github.com/nodemailer/nodemailer) | 邮件提醒发送 | MIT-0 |
+| [stock-api](https://github.com/1zilc/stock-api) | 股票与行情数据接口 | MIT |
+| [tsx](https://github.com/privatenumber/tsx) | TypeScript 运行与开发监听 | MIT |
+| [Electron](https://github.com/electron/electron) | 桌面端运行时 | MIT |
+| [electron-builder](https://github.com/electron-userland/electron-builder) | 桌面端安装包构建 | MIT |
+| [Node.js](https://github.com/nodejs/node) | 服务端运行时与内置 SQLite | MIT |
+| [Python](https://github.com/python/cpython) | 基金数据 Worker 运行时 | PSF-2.0 |
+| [AkShare](https://github.com/akfamily/akshare) | 场外基金公开数据获取 | MIT |
+
+各依赖的完整许可证文本随其源码仓库或发布包提供；使用、分发本项目时请同时遵守上述开源项目的许可证要求。
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
+
 ## 免责声明
 
 本项目与任何券商、基金销售平台无关，不提供真实交易接口。真实交易数据由用户手动记录或从截图/表格识别导入，仅保存在本地数据库中；行情数据来自公开接口，可能存在延迟或缺失。

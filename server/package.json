@@ -1,6 +1,7 @@
 {
   "name": "@tdqt/server",
   "version": "0.3.0",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "dev": "tsx watch src/index.ts",
