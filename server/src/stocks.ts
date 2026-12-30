@@ -47,6 +47,8 @@ export type Quote = {
   moneyFund?: boolean;
   sevenDayYield?: number;
   tenThousandYield?: number;
+  iopv?: number;
+  latestNav?: number;
 };
 
 export type KlineRow = {

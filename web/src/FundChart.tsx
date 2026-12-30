@@ -109,7 +109,7 @@ export function FundChart({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [localCurve, setLocalCurve] = useState<CurveKey>("nav");
+  const [localCurve, setLocalCurve] = useState<CurveKey>("accumulated");
   const curve = curveProp ?? localCurve;
   const setCurve = (next: CurveKey) => {
     if (onCurveChange) {
@@ -121,7 +121,7 @@ export function FundChart({
 
   useEffect(() => {
     if (curveProp === undefined) {
-      setLocalCurve("nav");
+      setLocalCurve("accumulated");
     }
   }, [code, curveProp]);
 
@@ -157,6 +157,7 @@ export function FundChart({
     let peak = values[0];
     let maxDrawdown = 0;
     let currentDrawdown = 0;
+    let drawdownPeak = values[0];
 
     for (const value of values) {
       if (value > peak) {
@@ -167,12 +168,25 @@ export function FundChart({
 
       if (drawdown < maxDrawdown) {
         maxDrawdown = drawdown;
+        drawdownPeak = peak;
       }
 
       currentDrawdown = drawdown;
     }
 
-    return { rangeReturn, maxDrawdown, currentDrawdown };
+    const noDrawdown = maxDrawdown > -0.0001;
+    const recovered = noDrawdown || last >= drawdownPeak;
+    const recoveryGap =
+      drawdownPeak > 0 ? (last / drawdownPeak - 1) * 100 : 0;
+
+    return {
+      rangeReturn,
+      maxDrawdown,
+      currentDrawdown,
+      recovered,
+      recoveryGap,
+      noDrawdown,
+    };
   }, [items, effectiveCurve]);
 
   useEffect(() => {
@@ -458,13 +472,32 @@ export function FundChart({
                 {formatPercent(rangeStats.rangeReturn)}
               </b>
             </span>
-            <span>
-              最大回撤 <b className="down">{formatPercent(rangeStats.maxDrawdown)}</b>
+            <span title="所选时间区间内从高点到低点的最大回撤">
+              区间最大回撤{" "}
+              <b className="down">{formatPercent(rangeStats.maxDrawdown)}</b>
             </span>
-            <span>
+            <span title="最新值相对区间内最高点的回撤">
               当前回撤{" "}
               <b className={rangeStats.currentDrawdown < 0 ? "down" : undefined}>
                 {formatPercent(rangeStats.currentDrawdown)}
+              </b>
+            </span>
+            <span title="回撤修复状态：最新值是否回到区间最大回撤前的高点">
+              回撤修复{" "}
+              <b
+                className={
+                  rangeStats.noDrawdown
+                    ? undefined
+                    : rangeStats.recovered
+                      ? "up"
+                      : "down"
+                }
+              >
+                {rangeStats.noDrawdown
+                  ? "无回撤"
+                  : rangeStats.recovered
+                    ? "已修复"
+                    : `未修复（距前高 ${formatPercent(rangeStats.recoveryGap)}）`}
               </b>
             </span>
           </div>

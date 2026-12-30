@@ -636,6 +636,94 @@ button:disabled {
   accent-color: var(--text);
 }
 
+.view-menu-hint {
+  padding: 0 12px 4px 12px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.view-menu-hint.error {
+  color: var(--up, #e53935);
+}
+
+.view-menu-number-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.view-menu-number-field input,
+.view-menu-inline-input input {
+  width: 64px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  outline: none;
+  font-family: inherit;
+}
+
+.view-menu-number-field input {
+  width: 54px;
+}
+
+.view-menu-inline-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 24px;
+}
+
+.view-menu-inline-input input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.view-menu-inline-input input:disabled,
+.view-menu-inline-input button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.view-menu-custom-item {
+  display: flex;
+  align-items: center;
+}
+
+.view-menu-custom-item .view-menu-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.view-menu-remove {
+  width: 22px;
+  height: 22px;
+  margin-right: 8px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+.view-menu-remove:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.view-menu-item input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border-strong);
@@ -2065,6 +2153,13 @@ body.resizing {
   color: var(--down);
 }
 
+.quote-stat-value.premium-alert {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(239, 83, 80, 0.16);
+  font-weight: 700;
+}
+
 .chart-body {
   flex-direction: row;
 }
@@ -2094,6 +2189,16 @@ body.resizing {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.ob-note {
+  flex: none;
+  padding: 5px 10px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--muted);
+  background: rgba(128, 128, 128, 0.08);
   border-bottom: 1px solid var(--border);
 }
 

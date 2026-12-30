@@ -30,6 +30,7 @@ type SearchPageProps = {
   fundCurve?: FundCurveMode;
   onFundCurveChange?: (curve: FundCurveMode) => void;
   showFundStats?: boolean;
+  showVolume?: boolean;
   onWatchAdded: () => void;
   onOpenSettings: () => void;
 };
@@ -184,6 +185,7 @@ export function SearchPage({
   fundCurve,
   onFundCurveChange,
   showFundStats,
+  showVolume,
   onWatchAdded,
   onOpenSettings,
 }: SearchPageProps) {
@@ -1022,6 +1024,7 @@ export function SearchPage({
               fundCurve={fundCurve}
               onFundCurveChange={onFundCurveChange}
               showFundStats={showFundStats}
+              showVolume={showVolume}
               leftCollapsed={!leftVisible}
               onExpandLeft={() => setLeftClosed(false)}
               onSelect={(next) => openPreview(next.code)}

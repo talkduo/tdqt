@@ -23,7 +23,11 @@ import { formatAxisTime, formatCrosshairTime } from "./chartTime";
 type Theme = "light" | "dark";
 
 export const MA_PERIODS = [5, 10, 20, 30, 60, 120] as const;
-export type MaPeriod = (typeof MA_PERIODS)[number];
+export const DEFAULT_MA_PERIODS: readonly MaPeriod[] = [5, 10, 20];
+export const MAX_MA_OVERLAY = 8;
+export const MIN_MA_PERIOD = 2;
+export const MAX_MA_PERIOD = 500;
+export type MaPeriod = number;
 
 type Props = {
   data: Kline[];
@@ -37,6 +41,7 @@ type Props = {
   rangeEnd: string | null;
   realtime: boolean;
   enabledMaPeriods?: readonly MaPeriod[];
+  showVolume?: boolean;
 };
 
 type CandlePoint = {
@@ -59,20 +64,47 @@ type Legend = {
   changePercent: number;
 };
 
-const maBaseConfigs: Array<{
-  period: MaPeriod;
-  key: string;
-  light: string;
-  dark: string;
-}> = [
+const presetMaColors: Record<number, { light: string; dark: string }> = {
   // 5 日白色、10 日黄色、20 日紫色、30 日绿色、60 日红色、120 日蓝色
-  { period: 5, key: "ma5", light: "#111827", dark: "#ffffff" },
-  { period: 10, key: "ma10", light: "#c77700", dark: "#f5c518" },
-  { period: 20, key: "ma20", light: "#9333ea", dark: "#b57bff" },
-  { period: 30, key: "ma30", light: "#15803d", dark: "#34d399" },
-  { period: 60, key: "ma60", light: "#dc2626", dark: "#f87171" },
-  { period: 120, key: "ma120", light: "#2563eb", dark: "#60a5fa" },
+  5: { light: "#111827", dark: "#ffffff" },
+  10: { light: "#c77700", dark: "#f5c518" },
+  20: { light: "#9333ea", dark: "#b57bff" },
+  30: { light: "#15803d", dark: "#34d399" },
+  60: { light: "#dc2626", dark: "#f87171" },
+  120: { light: "#2563eb", dark: "#60a5fa" },
+};
+
+const extraMaColors: Array<{ light: string; dark: string }> = [
+  { light: "#0e7490", dark: "#22d3ee" },
+  { light: "#c2410c", dark: "#fb923c" },
+  { light: "#be185d", dark: "#f472b6" },
+  { light: "#4d7c0f", dark: "#a3e635" },
+  { light: "#4338ca", dark: "#818cf8" },
+  { light: "#a16207", dark: "#fde047" },
 ];
+
+function buildMaConfigs(
+  periods: readonly number[],
+  theme: Theme
+): Array<{ period: number; key: string; color: string }> {
+  let customIndex = 0;
+
+  return periods.map((period) => {
+    const preset = presetMaColors[period];
+    let palette = preset;
+
+    if (!palette) {
+      palette = extraMaColors[customIndex % extraMaColors.length];
+      customIndex += 1;
+    }
+
+    return {
+      period,
+      key: `ma${period}`,
+      color: theme === "dark" ? palette.dark : palette.light,
+    };
+  });
+}
 
 const chartPalettes = {
   light: {
@@ -255,7 +287,8 @@ export function CandleChart({
   rangeStart,
   rangeEnd,
   realtime,
-  enabledMaPeriods = MA_PERIODS,
+  enabledMaPeriods = DEFAULT_MA_PERIODS,
+  showVolume = true,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -301,40 +334,44 @@ export function CandleChart({
     return list;
   }, [data]);
 
+  const sortedMaPeriods = useMemo(() => {
+    const valid = enabledMaPeriods.filter(
+      (period) =>
+        Number.isInteger(period) &&
+        period >= MIN_MA_PERIOD &&
+        period <= MAX_MA_PERIOD
+    );
+    return [...new Set(valid)].sort((a, b) => a - b).slice(0, MAX_MA_OVERLAY);
+  }, [enabledMaPeriods]);
+
   const activeMaConfigs = useMemo(
-    () =>
-      maBaseConfigs
-        .filter((config) => enabledMaPeriods.includes(config.period))
-        .map((config) => ({
-          ...config,
-          color: theme === "dark" ? config.dark : config.light,
-        })),
-    [enabledMaPeriods, theme]
+    () => buildMaConfigs(sortedMaPeriods, theme),
+    [sortedMaPeriods, theme]
   );
 
   const maData = useMemo(() => {
-    return maBaseConfigs.map((config) => {
+    return sortedMaPeriods.map((period) => {
       const points: LineData<Time>[] = [];
       let sum = 0;
 
       for (let index = 0; index < rows.length; index++) {
         sum += rows[index].close;
 
-        if (index >= config.period) {
-          sum -= rows[index - config.period].close;
+        if (index >= period) {
+          sum -= rows[index - period].close;
         }
 
-        if (index >= config.period - 1) {
+        if (index >= period - 1) {
           points.push({
             time: rows[index].date as Time,
-            value: sum / config.period,
+            value: sum / period,
           });
         }
       }
 
-      return { ...config, points };
+      return { period, key: `ma${period}`, points };
     });
-  }, [rows]);
+  }, [rows, sortedMaPeriods]);
 
   const rowByDate = useMemo(
     () => new Map(rows.map((row, index) => [row.date, index])),
@@ -458,37 +495,45 @@ export function CandleChart({
       priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
 
-    const volumeSeries = chart.addSeries(
-      HistogramSeries,
-      {
-        priceFormat: { type: "volume" },
-        priceLineVisible: false,
-        lastValueVisible: false,
-      },
-      1
-    );
+    const volumeSeries = showVolume
+      ? chart.addSeries(
+          HistogramSeries,
+          {
+            priceFormat: { type: "volume" },
+            priceLineVisible: false,
+            lastValueVisible: false,
+          },
+          1
+        )
+      : null;
 
-    volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.12, bottom: 0 },
-    });
+    if (volumeSeries) {
+      volumeSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.12, bottom: 0 },
+      });
+    }
 
-    const maSeries = maBaseConfigs.map((config) =>
+    const maSeries = Array.from({ length: MAX_MA_OVERLAY }, () =>
       chart.addSeries(
         LineSeries,
         {
-          color: theme === "dark" ? config.dark : config.light,
+          color: "transparent",
           lineWidth: 1,
           priceLineVisible: false,
           lastValueVisible: false,
           crosshairMarkerVisible: false,
+          visible: false,
         },
         0
       )
     );
 
     const panes = chart.panes();
-    panes[0]?.setStretchFactor(3.2);
-    panes[1]?.setStretchFactor(1);
+
+    if (showVolume) {
+      panes[0]?.setStretchFactor(3.2);
+      panes[1]?.setStretchFactor(1);
+    }
 
     chartRef.current = chart;
     candleRef.current = candleSeries;
@@ -637,7 +682,7 @@ export function CandleChart({
       volumeRef.current = null;
       maRef.current = [];
     };
-  }, [theme]);
+  }, [theme, showVolume]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -646,13 +691,7 @@ export function CandleChart({
     const volumeSeries = volumeRef.current;
     const maSeries = maRef.current;
 
-    if (
-      !chart ||
-      !candleSeries ||
-      !lineSeries ||
-      !volumeSeries ||
-      !maSeries.length
-    ) {
+    if (!chart || !candleSeries || !lineSeries || !maSeries.length) {
       return;
     }
 
@@ -671,7 +710,7 @@ export function CandleChart({
     if (rows.length === 0) {
       candleSeries.setData([]);
       lineSeries.setData([]);
-      volumeSeries.setData([]);
+      volumeSeries?.setData([]);
       maSeries.forEach((series) => series.setData([]));
       viewKeyRef.current = "";
       lastRowCountRef.current = 0;
@@ -706,10 +745,11 @@ export function CandleChart({
         priceLineVisible: false,
       });
       maSeries.forEach((series, index) => {
-        const config = maBaseConfigs[index];
+        const config = activeMaConfigs[index];
         series.applyOptions({
           priceFormat,
-          visible: config ? enabledMaPeriods.includes(config.period) : true,
+          visible: Boolean(config),
+          color: config?.color ?? "transparent",
         });
       });
     }
@@ -727,19 +767,28 @@ export function CandleChart({
       candleSeries.setData(candleData);
     }
 
-    const volumeData: HistogramData<Time>[] = rows.map((row) => ({
-      time: row.date as Time,
-      value: row.volume ?? 0,
-      color: row.close >= row.open ? palette.volumeUp : palette.volumeDown,
-    }));
+    if (volumeSeries) {
+      const volumeData: HistogramData<Time>[] = rows.map((row) => ({
+        time: row.date as Time,
+        value: row.volume ?? 0,
+        color: row.close >= row.open ? palette.volumeUp : palette.volumeDown,
+      }));
 
-    volumeSeries.setData(volumeData);
+      volumeSeries.setData(volumeData);
+    }
 
     maSeries.forEach((series, index) => {
-      const config = maBaseConfigs[index];
-      const visible = config ? enabledMaPeriods.includes(config.period) : true;
-      series.applyOptions({ visible });
-      series.setData(visible ? maData[index]?.points ?? [] : []);
+      const config = activeMaConfigs[index];
+      const data = maData[index];
+
+      if (!config || !data) {
+        series.applyOptions({ visible: false, color: "transparent" });
+        series.setData([]);
+        return;
+      }
+
+      series.applyOptions({ visible: true, color: config.color });
+      series.setData(data.points);
     });
 
     if (rows.length > 0 && viewKeyRef.current !== viewKey) {
@@ -774,7 +823,7 @@ export function CandleChart({
     realtime,
     rangeStart,
     rangeEnd,
-    enabledMaPeriods,
+    activeMaConfigs,
   ]);
 
   useEffect(() => {
@@ -830,14 +879,10 @@ export function CandleChart({
 
     const maSeries = maRef.current;
 
-    maBaseConfigs.forEach((config, index) => {
+    activeMaConfigs.forEach((config, index) => {
       const series = maSeries[index];
 
-      if (
-        !series ||
-        !enabledMaPeriods.includes(config.period) ||
-        rows.length < config.period
-      ) {
+      if (!series || rows.length < config.period) {
         return;
       }
 
@@ -868,7 +913,7 @@ export function CandleChart({
         previousClose
       )
     );
-  }, [liveQuote, rows, theme, realtime, enabledMaPeriods]);
+  }, [liveQuote, rows, theme, realtime, activeMaConfigs]);
 
   const latestRow = rows.length > 0 ? rows[rows.length - 1] : null;
   const latestLegend = latestRow
@@ -891,11 +936,7 @@ export function CandleChart({
     if (liveActive && active.date === liveActive.date) {
       const values: Record<string, number> = {};
 
-      for (const config of maBaseConfigs) {
-        if (!enabledMaPeriods.includes(config.period)) {
-          continue;
-        }
-
+      for (const config of activeMaConfigs) {
         if (rows.length < config.period) {
           continue;
         }

@@ -47,6 +47,7 @@ type Props = {
   fundCurve?: FundCurveMode;
   onFundCurveChange?: (curve: FundCurveMode) => void;
   showFundStats?: boolean;
+  showVolume?: boolean;
   leftCollapsed?: boolean;
   onExpandLeft?: () => void;
   onSelect: (item: AiSearchItem) => void;
@@ -150,6 +151,7 @@ export function SearchKlinePanel({
   fundCurve,
   onFundCurveChange,
   showFundStats = true,
+  showVolume = true,
   leftCollapsed = false,
   onExpandLeft,
   onSelect,
@@ -364,6 +366,7 @@ export function SearchKlinePanel({
             rangeEnd={quick?.to ?? null}
             realtime={false}
             enabledMaPeriods={enabledMaPeriods}
+            showVolume={showVolume}
           />
         )}
       </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 
 import {
   api,
@@ -9,19 +9,24 @@ import {
   type StockSearchItem,
   type Kline,
   type KlineAdjust,
+  type OrderBookMode,
   type Quote,
   type QuotesStreamPayload,
   type WatchItem,
 } from "./api";
 import {
   CandleChart,
+  DEFAULT_MA_PERIODS,
+  MAX_MA_OVERLAY,
+  MAX_MA_PERIOD,
   MA_PERIODS,
+  MIN_MA_PERIOD,
   type MaPeriod,
 } from "./CandleChart";
 import { ChartChat } from "./ChartChat";
 import { FundChart } from "./FundChart";
 import { IntradayChart } from "./IntradayChart";
-import { OrderBook } from "./OrderBook";
+import { ORDER_BOOK_CONFIG, OrderBook } from "./OrderBook";
 import { SearchPage } from "./SearchPage";
 import { SettingsPage } from "./SettingsPage";
 import type { TradingMode } from "./trading/types";
@@ -341,12 +346,33 @@ function buildQuoteStats(
   ];
 }
 
-function getInitialShowOrderBook(): boolean {
+function getInitialOrderBookMode(): OrderBookMode {
   try {
-    return window.localStorage.getItem("tdqt.orderBook") !== "0";
+    const saved = window.localStorage.getItem("tdqt.orderBookMode");
+    if (saved === "off" || saved === "l1" || saved === "l2" || saved === "queue") {
+      return saved;
+    }
+    if (window.localStorage.getItem("tdqt.orderBook") === "0") {
+      return "off";
+    }
   } catch {
-    return true;
+    // 忽略本地存储不可用的情况
   }
+
+  return "l1";
+}
+
+function getInitialPremiumThreshold(): number {
+  try {
+    const saved = Number(window.localStorage.getItem("tdqt.premiumThreshold"));
+    if (Number.isFinite(saved) && saved >= 0 && saved <= 20) {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return 1;
 }
 
 function percentClass(value: number | null | undefined): "up" | "down" | "flat" {
@@ -449,7 +475,7 @@ function getInitialFundCurve(): FundCurveMode {
     // 忽略本地存储不可用的情况
   }
 
-  return "nav";
+  return "accumulated";
 }
 
 function getInitialBoolean(key: string, fallback: boolean): boolean {
@@ -476,15 +502,21 @@ function getInitialMaPeriods(): MaPeriod[] {
       const parsed = JSON.parse(saved) as unknown;
 
       if (Array.isArray(parsed)) {
-        const list = MA_PERIODS.filter((period) => parsed.includes(period));
-        return list;
+        const list = parsed.filter(
+          (value): value is number =>
+            typeof value === "number" &&
+            Number.isInteger(value) &&
+            value >= MIN_MA_PERIOD &&
+            value <= MAX_MA_PERIOD
+        );
+        return [...new Set(list)].sort((a, b) => a - b).slice(0, MAX_MA_OVERLAY);
       }
     }
   } catch {
     // 忽略本地存储不可用的情况
   }
 
-  return [...MA_PERIODS];
+  return [...DEFAULT_MA_PERIODS];
 }
 
 export default function App() {
@@ -503,7 +535,10 @@ export default function App() {
   const [items, setItems] = useState<WatchItem[]>([]);
   const [leftWidth, setLeftWidth] = useState(getInitialLeftWidth);
   const [leftCollapsed, setLeftCollapsed] = useState(getInitialLeftCollapsed);
-  const [showOrderBook, setShowOrderBook] = useState(getInitialShowOrderBook);
+  const [orderBookMode, setOrderBookMode] = useState<OrderBookMode>(
+    getInitialOrderBookMode
+  );
+  const orderBookEnabled = orderBookMode !== "off";
   const [priceAdjust, setPriceAdjust] = useState<KlineAdjust>(
     getInitialPriceAdjust
   );
@@ -516,10 +551,22 @@ export default function App() {
   const [showExchangePremium, setShowExchangePremium] = useState(() =>
     getInitialBoolean("tdqt.exchangePremium", true)
   );
+  const [premiumThreshold, setPremiumThreshold] = useState(
+    getInitialPremiumThreshold
+  );
+  const [showVolume, setShowVolume] = useState(() =>
+    getInitialBoolean("tdqt.showVolume", true)
+  );
+  const [customMaInput, setCustomMaInput] = useState("");
+  const [customMaError, setCustomMaError] = useState<string | null>(null);
   const [fundSuggestions, setFundSuggestions] = useState<FundSearchItem[]>([]);
   const [stockSuggestions, setStockSuggestions] = useState<StockSearchItem[]>([]);
-  const [sessionSplit, setSessionSplit] = useState(true);
-  const [showBreakData, setShowBreakData] = useState(true);
+  const [sessionSplit, setSessionSplit] = useState(() =>
+    getInitialBoolean("tdqt.sessionSplit", true)
+  );
+  const [showBreakData, setShowBreakData] = useState(() =>
+    getInitialBoolean("tdqt.showBreakData", true)
+  );
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const [listLoading, setListLoading] = useState(true);
@@ -607,14 +654,19 @@ export default function App() {
 
   useEffect(() => {
     try {
+      window.localStorage.setItem("tdqt.orderBookMode", orderBookMode);
       window.localStorage.setItem(
-        "tdqt.orderBook",
-        showOrderBook ? "1" : "0"
+        "tdqt.sessionSplit",
+        sessionSplit ? "1" : "0"
+      );
+      window.localStorage.setItem(
+        "tdqt.showBreakData",
+        showBreakData ? "1" : "0"
       );
     } catch {
       // 忽略本地存储不可用的情况
     }
-  }, [showOrderBook]);
+  }, [orderBookMode, sessionSplit, showBreakData]);
 
   useEffect(() => {
     try {
@@ -625,10 +677,22 @@ export default function App() {
         "tdqt.exchangePremium",
         showExchangePremium ? "1" : "0"
       );
+      window.localStorage.setItem(
+        "tdqt.premiumThreshold",
+        String(premiumThreshold)
+      );
+      window.localStorage.setItem("tdqt.showVolume", showVolume ? "1" : "0");
     } catch {
       // 忽略本地存储不可用的情况
     }
-  }, [priceAdjust, fundCurve, showFundStats, showExchangePremium]);
+  }, [
+    priceAdjust,
+    fundCurve,
+    showFundStats,
+    showExchangePremium,
+    premiumThreshold,
+    showVolume,
+  ]);
 
   const loadWatchlist = useCallback(async (silent = false) => {
     if (!silent) {
@@ -704,6 +768,68 @@ export default function App() {
   selectedCodeRef.current = selectedCode;
   const itemsRef = useRef<WatchItem[]>([]);
   itemsRef.current = items;
+
+  const sortedEnabledMaPeriods = useMemo(
+    () =>
+      [...new Set(enabledMaPeriods)]
+        .filter(
+          (period) =>
+            Number.isInteger(period) &&
+            period >= MIN_MA_PERIOD &&
+            period <= MAX_MA_PERIOD
+        )
+        .sort((a, b) => a - b)
+        .slice(0, MAX_MA_OVERLAY),
+    [enabledMaPeriods]
+  );
+
+  function toggleMaPeriod(period: MaPeriod, checked: boolean) {
+    setEnabledMaPeriods((previous) => {
+      if (checked) {
+        if (
+          previous.includes(period) ||
+          previous.length >= MAX_MA_OVERLAY
+        ) {
+          return previous;
+        }
+
+        return [...previous, period].sort((a, b) => a - b);
+      }
+
+      return previous.filter((value) => value !== period);
+    });
+  }
+
+  function handleAddCustomMa() {
+    const value = Number(customMaInput);
+
+    if (
+      !Number.isInteger(value) ||
+      value < MIN_MA_PERIOD ||
+      value > MAX_MA_PERIOD
+    ) {
+      setCustomMaError(
+        `请输入 ${MIN_MA_PERIOD}–${MAX_MA_PERIOD} 的整数周期`
+      );
+      return;
+    }
+
+    if (sortedEnabledMaPeriods.includes(value)) {
+      setCustomMaError(`MA${value} 已显示`);
+      return;
+    }
+
+    if (sortedEnabledMaPeriods.length >= MAX_MA_OVERLAY) {
+      setCustomMaError(`最多叠加 ${MAX_MA_OVERLAY} 条均线`);
+      return;
+    }
+
+    setEnabledMaPeriods((previous) =>
+      [...new Set([...previous, value])].sort((a, b) => a - b)
+    );
+    setCustomMaInput("");
+    setCustomMaError(null);
+  }
 
   const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
   const isFundSelected =
@@ -1351,36 +1477,60 @@ export default function App() {
               {viewMenuOpen && (
                 <div className="view-menu" role="menu">
                   <div className="view-menu-title">通用</div>
-                  <label className="view-menu-item">
+                  <label className="view-menu-item" title="午休、收盘等非交易时段显示分隔线">
                     <input
                       type="checkbox"
                       checked={sessionSplit}
                       onChange={(event) => setSessionSplit(event.target.checked)}
                     />
-                    <span>分隔</span>
+                    <span>交易时段分隔线</span>
                   </label>
+                  <div className="view-menu-hint">午休/收盘时段分隔显示</div>
                   {sessionSplit && (
-                    <label className="view-menu-item view-menu-sub">
-                      <input
-                        type="checkbox"
-                        checked={showBreakData}
-                        onChange={(event) =>
-                          setShowBreakData(event.target.checked)
-                        }
-                      />
-                      <span>显示休市时数据</span>
-                    </label>
+                    <>
+                      <label className="view-menu-item view-menu-sub">
+                        <input
+                          type="checkbox"
+                          checked={showBreakData}
+                          onChange={(event) =>
+                            setShowBreakData(event.target.checked)
+                          }
+                        />
+                        <span>显示休市时数据</span>
+                      </label>
+                      <div className="view-menu-hint">
+                        休市区间连接走势，不新增行情快照
+                      </div>
+                    </>
                   )}
-                  <label className="view-menu-item">
-                    <input
-                      type="checkbox"
-                      checked={showOrderBook}
-                      onChange={(event) =>
-                        setShowOrderBook(event.target.checked)
-                      }
-                    />
-                    <span>显示盘口</span>
-                  </label>
+                  <div className="view-menu-field">
+                    <span className="view-menu-field-label">盘口</span>
+                    <div className="view-menu-options">
+                      <label className="view-menu-radio">
+                        <input
+                          type="radio"
+                          name="order-book-mode"
+                          checked={orderBookMode === "off"}
+                          onChange={() => setOrderBookMode("off")}
+                        />
+                        <span>关闭</span>
+                      </label>
+                      {(["l1", "l2", "queue"] as const).map((mode) => (
+                        <label key={mode} className="view-menu-radio">
+                          <input
+                            type="radio"
+                            name="order-book-mode"
+                            checked={orderBookMode === mode}
+                            onChange={() => setOrderBookMode(mode)}
+                          />
+                          <span>{ORDER_BOOK_CONFIG[mode].label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="view-menu-hint">
+                    L2 十档/委托队列数据源已预留，当前按 L1 五档展示
+                  </div>
 
                   <div className="view-menu-divider" role="separator" />
                   <div className="view-menu-title">股票</div>
@@ -1406,30 +1556,104 @@ export default function App() {
                       ))}
                     </div>
                   </div>
-                  <div className="view-menu-subtitle">均线</div>
-                  {MA_PERIODS.map((period) => (
-                    <label
-                      key={period}
-                      className="view-menu-item view-menu-sub"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={enabledMaPeriods.includes(period)}
-                        onChange={(event) =>
-                          setEnabledMaPeriods((previous) =>
-                            event.target.checked
-                              ? MA_PERIODS.filter(
-                                  (value) =>
-                                    value === period ||
-                                    previous.includes(value)
-                                )
-                              : previous.filter((value) => value !== period)
-                          )
+                  <div className="view-menu-hint">
+                    前复权以最新价为基准回溯；后复权以上市首日为基准；不复权保留真实历史成交价
+                  </div>
+                  <label className="view-menu-item">
+                    <input
+                      type="checkbox"
+                      checked={showVolume}
+                      onChange={(event) => setShowVolume(event.target.checked)}
+                    />
+                    <span>成交量副图</span>
+                  </label>
+                  <div className="view-menu-subtitle">
+                    均线（已选 {sortedEnabledMaPeriods.length}/{MAX_MA_OVERLAY}）
+                  </div>
+                  {MA_PERIODS.map((period) => {
+                    const checked = sortedEnabledMaPeriods.includes(period);
+                    return (
+                      <label
+                        key={period}
+                        className="view-menu-item view-menu-sub"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={
+                            !checked &&
+                            sortedEnabledMaPeriods.length >= MAX_MA_OVERLAY
+                          }
+                          onChange={(event) =>
+                            toggleMaPeriod(period, event.target.checked)
+                          }
+                        />
+                        <span>{period}日移动平均线</span>
+                      </label>
+                    );
+                  })}
+                  {sortedEnabledMaPeriods
+                    .filter(
+                      (period) =>
+                        !MA_PERIODS.includes(period as (typeof MA_PERIODS)[number])
+                    )
+                    .map((period) => (
+                      <div className="view-menu-custom-item" key={period}>
+                        <label className="view-menu-item view-menu-sub">
+                          <input
+                            type="checkbox"
+                            checked
+                            onChange={() => toggleMaPeriod(period, false)}
+                          />
+                          <span>MA{period}（自定义）</span>
+                        </label>
+                        <button
+                          type="button"
+                          className="view-menu-remove"
+                          title={`移除 MA${period}`}
+                          onClick={() => toggleMaPeriod(period, false)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  <div className="view-menu-inline-input">
+                    <input
+                      type="number"
+                      min={MIN_MA_PERIOD}
+                      max={MAX_MA_PERIOD}
+                      step={1}
+                      value={customMaInput}
+                      disabled={sortedEnabledMaPeriods.length >= MAX_MA_OVERLAY}
+                      placeholder={`自定义 ${MIN_MA_PERIOD}-${MAX_MA_PERIOD}`}
+                      onChange={(event) => {
+                        setCustomMaInput(event.target.value);
+                        if (customMaError) {
+                          setCustomMaError(null);
                         }
-                      />
-                      <span>{period}日移动平均线</span>
-                    </label>
-                  ))}
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleAddCustomMa();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={sortedEnabledMaPeriods.length >= MAX_MA_OVERLAY}
+                      onClick={handleAddCustomMa}
+                    >
+                      添加
+                    </button>
+                  </div>
+                  {customMaError && (
+                    <div className="view-menu-hint error">{customMaError}</div>
+                  )}
+                  <div className="view-menu-hint">
+                    默认展示 MA5/10/20，最多叠加 {MAX_MA_OVERLAY} 条
+                  </div>
 
                   <div className="view-menu-divider" role="separator" />
                   <div className="view-menu-title">基金</div>
@@ -1442,8 +1666,32 @@ export default function App() {
                         setShowExchangePremium(event.target.checked)
                       }
                     />
-                    <span>显示折溢价率</span>
+                    <span>显示 IOPV / 折溢价率</span>
                   </label>
+                  <div className="view-menu-field">
+                    <span className="view-menu-field-label">预警阈值</span>
+                    <div className="view-menu-number-field">
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        step={0.1}
+                        value={premiumThreshold}
+                        onChange={(event) => {
+                          const value = Number(event.target.value);
+                          if (Number.isFinite(value)) {
+                            setPremiumThreshold(
+                              Math.min(20, Math.max(0, value))
+                            );
+                          }
+                        }}
+                      />
+                      <span>%</span>
+                    </div>
+                  </div>
+                  <div className="view-menu-hint">
+                    优先用 IOPV 计算折溢价，绝对值达到阈值时高亮
+                  </div>
                   <div className="view-menu-subtitle">场外</div>
                   <div className="view-menu-field">
                     <span className="view-menu-field-label">净值曲线</span>
@@ -1452,19 +1700,19 @@ export default function App() {
                         <input
                           type="radio"
                           name="fund-curve"
-                          checked={fundCurve === "nav"}
-                          onChange={() => setFundCurve("nav")}
+                          checked={fundCurve === "accumulated"}
+                          onChange={() => setFundCurve("accumulated")}
                         />
-                        <span>单位净值</span>
+                        <span>累计净值</span>
                       </label>
                       <label className="view-menu-radio">
                         <input
                           type="radio"
                           name="fund-curve"
-                          checked={fundCurve === "accumulated"}
-                          onChange={() => setFundCurve("accumulated")}
+                          checked={fundCurve === "nav"}
+                          onChange={() => setFundCurve("nav")}
                         />
-                        <span>累计净值</span>
+                        <span>单位净值</span>
                       </label>
                     </div>
                   </div>
@@ -1478,6 +1726,9 @@ export default function App() {
                     />
                     <span>显示区间涨幅/回撤</span>
                   </label>
+                  <div className="view-menu-hint">
+                    默认累计净值；回撤为所选区间口径，修复状态看最新是否回到前高
+                  </div>
                 </div>
               )}
             </div>
@@ -1573,6 +1824,7 @@ export default function App() {
           fundCurve={fundCurve}
           onFundCurveChange={setFundCurve}
           showFundStats={showFundStats}
+          showVolume={showVolume}
           onWatchAdded={() => {
             void loadWatchlist();
             void loadAlertState();
@@ -1937,10 +2189,14 @@ export default function App() {
               {selectedItem && !isOffExchangeView && (
                 <button
                   type="button"
-                  className={`btn small${showOrderBook ? " primary" : ""}`}
-                  onClick={() => setShowOrderBook((previous) => !previous)}
+                  className={`btn small${orderBookEnabled ? " primary" : ""}`}
+                  onClick={() =>
+                    setOrderBookMode((previous) =>
+                      previous === "off" ? "l1" : "off"
+                    )
+                  }
                 >
-                  {showOrderBook ? "隐藏盘口" : "显示盘口"}
+                  {orderBookEnabled ? "隐藏盘口" : "显示盘口"}
                 </button>
               )}
 
@@ -1976,53 +2232,80 @@ export default function App() {
             </div>
           </div>
 
-          {selectedItem && (
-            <div className="quote-stats" aria-label="行情数据">
-              {[
-                ...buildQuoteStats(selectedItem.quote, selectedItem.code),
-                ...(selectedIsExchangeFund &&
-                showExchangePremium &&
-                exchangeFundNav &&
-                selectedItem.quote?.now
-                  ? (() => {
-                      const premium =
-                        exchangeFundNav.nav > 0
-                          ? ((selectedItem.quote.now - exchangeFundNav.nav) /
-                              exchangeFundNav.nav) *
-                            100
-                          : null;
+          {selectedItem && (() => {
+            const quote = selectedItem.quote;
+            const stats: Array<{
+              label: string;
+              value: string;
+              tone?: string;
+              alert?: boolean;
+            }> = [...buildQuoteStats(quote, selectedItem.code)];
+            const iopv = quote?.iopv && quote.iopv > 0 ? quote.iopv : null;
+            const latestNav =
+              iopv === null
+                ? (quote?.latestNav && quote.latestNav > 0
+                    ? quote.latestNav
+                    : exchangeFundNav?.nav ?? null)
+                : null;
+            const reference = iopv ?? latestNav;
 
-                      if (premium === null || !Number.isFinite(premium)) {
-                        return [];
-                      }
+            if (
+              selectedIsExchangeFund &&
+              showExchangePremium &&
+              reference &&
+              reference > 0 &&
+              quote?.now
+            ) {
+              const premium = ((quote.now - reference) / reference) * 100;
 
-                      return [
-                        {
-                          label: "最新净值",
-                          value: `${formatFundNav(exchangeFundNav.nav)} (${exchangeFundNav.date})`,
-                        },
-                        {
-                          label: "折溢价率",
-                          value: `${premium >= 0 ? "溢价" : "折价"} ${Math.abs(premium).toFixed(2)}%`,
-                          tone: percentClass(premium),
-                        },
-                      ];
-                    })()
-                  : []),
-              ].map((stat) => (
-                <div className="quote-stat" key={stat.label}>
-                  <span className="quote-stat-label">{stat.label}</span>
-                  <span
-                    className={`quote-stat-value ${
-                      stat.tone ? stat.tone : ""
-                    }`}
-                  >
-                    {stat.value}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+              if (Number.isFinite(premium)) {
+                if (iopv !== null) {
+                  stats.push({
+                    label: "IOPV 估值",
+                    value: formatFundNav(iopv),
+                  });
+                } else if (exchangeFundNav) {
+                  stats.push({
+                    label: "最新净值",
+                    value: `${formatFundNav(exchangeFundNav.nav)} (${exchangeFundNav.date})`,
+                  });
+                } else if (latestNav !== null) {
+                  stats.push({
+                    label: "最新净值",
+                    value: formatFundNav(latestNav),
+                  });
+                }
+
+                const overThreshold =
+                  premiumThreshold > 0 &&
+                  Math.abs(premium) >= premiumThreshold;
+
+                stats.push({
+                  label: iopv !== null ? "IOPV 溢价率" : "净值折溢价",
+                  value: `${premium >= 0 ? "溢价" : "折价"} ${Math.abs(premium).toFixed(2)}%${overThreshold ? " · 预警" : ""}`,
+                  tone: percentClass(premium),
+                  alert: overThreshold,
+                });
+              }
+            }
+
+            return (
+              <div className="quote-stats" aria-label="行情数据">
+                {stats.map((stat) => (
+                  <div className="quote-stat" key={stat.label}>
+                    <span className="quote-stat-label">{stat.label}</span>
+                    <span
+                      className={`quote-stat-value ${
+                        stat.tone ? stat.tone : ""
+                      }${stat.alert ? " premium-alert" : ""}`}
+                    >
+                      {stat.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
 
           {selectedItem && (
             <div className="alert-bar">
@@ -2151,6 +2434,7 @@ export default function App() {
                     rangeEnd={rangeEnd}
                     realtime={false}
                     enabledMaPeriods={enabledMaPeriods}
+                    showVolume={showVolume}
                   />
                 ) : (
                   <IntradayChart
@@ -2175,10 +2459,11 @@ export default function App() {
               )}
             </div>
 
-            {selectedItem && showOrderBook && !isOffExchangeView && (
+            {selectedItem && orderBookEnabled && !isOffExchangeView && (
               <OrderBook
                 code={selectedItem.code}
                 quote={selectedItem.quote}
+                mode={orderBookMode}
               />
             )}
           </div>

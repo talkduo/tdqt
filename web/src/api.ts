@@ -40,7 +40,11 @@ export type Quote = {
   moneyFund?: boolean;
   sevenDayYield?: number;
   tenThousandYield?: number;
+  iopv?: number;
+  latestNav?: number;
 };
+
+export type OrderBookMode = "off" | "l1" | "l2" | "queue";
 
 export type StockSearchItem = {
   code: string;

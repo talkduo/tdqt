@@ -1,10 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { api, type IntradayPoint, type Quote } from "./api";
+import { api, type IntradayPoint, type OrderBookMode, type Quote } from "./api";
+
+export const ORDER_BOOK_CONFIG: Record<
+  Exclude<OrderBookMode, "off">,
+  { label: string; levels: number; available: boolean; note: string }
+> = {
+  l1: { label: "L1 五档盘口", levels: 5, available: true, note: "" },
+  l2: {
+    label: "L2 十档盘口",
+    levels: 10,
+    available: false,
+    note: "L2 十档数据源暂未接入，当前按 L1 五档展示（接口已预留）",
+  },
+  queue: {
+    label: "委托队列",
+    levels: 5,
+    available: false,
+    note: "委托队列数据源暂未接入，当前展示五档盘口（接口已预留）",
+  },
+};
 
 type Props = {
   code: string;
   quote: Quote | null;
+  mode?: OrderBookMode;
 };
 
 function formatPrice(value: number | null | undefined, digits: number): string {
@@ -41,10 +61,12 @@ function formatTickTime(epochSeconds: number): string {
   ).padStart(2, "0")}`;
 }
 
-export function OrderBook({ code, quote }: Props) {
+export function OrderBook({ code, quote, mode = "l1" }: Props) {
   const [ticks, setTicks] = useState<IntradayPoint[]>([]);
   const isHK = code.startsWith("HK");
   const precision = quote && quote.now < 10 ? 3 : 2;
+  const config =
+    ORDER_BOOK_CONFIG[mode === "off" ? "l1" : mode] ?? ORDER_BOOK_CONFIG.l1;
 
   useEffect(() => {
     let cancelled = false;
@@ -76,8 +98,8 @@ export function OrderBook({ code, quote }: Props) {
     };
   }, [code]);
 
-  const asks = quote?.asks ?? [];
-  const bids = quote?.bids ?? [];
+  const asks = (quote?.asks ?? []).slice(0, config.levels);
+  const bids = (quote?.bids ?? []).slice(0, config.levels);
   const hasLevels = asks.length > 0 || bids.length > 0;
 
   const recentTicks = useMemo(() => {
@@ -98,7 +120,8 @@ export function OrderBook({ code, quote }: Props) {
 
   return (
     <aside className="order-book">
-      <div className="ob-head">五档盘口</div>
+      <div className="ob-head">{config.label}</div>
+      {config.note && <div className="ob-note">{config.note}</div>}
 
       {hasLevels ? (
         <div className="ob-levels">
@@ -160,7 +183,7 @@ export function OrderBook({ code, quote }: Props) {
           </div>
         </div>
       ) : (
-        <div className="ob-empty">暂无五档盘口</div>
+        <div className="ob-empty">暂无盘口数据</div>
       )}
 
       <div className="ob-head ob-detail-head">分时明细</div>

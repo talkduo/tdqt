@@ -62,6 +62,10 @@ function parseBoard(code: string, rawType: string | undefined): string {
     return "港股";
   }
 
+  if (type.includes("LOF") || code.startsWith("SZ16")) {
+    return "LOF";
+  }
+
   if (type.includes("ETF") || code.startsWith("SH5") || code.startsWith("SZ15")) {
     return "ETF";
   }
@@ -179,6 +183,11 @@ export function parseTencentQuote(raw: string, code: string): Quote | null {
 
   const askLevels = parseLevels(fields, 19);
   const bidLevels = parseLevels(fields, 9);
+  const board = parseBoard(code, fields[61]);
+  // 场内基金行情扩展字段：78 为 IOPV 盘中估值，81 为最新单位净值
+  const isFundQuote = board === "ETF" || board === "LOF";
+  const iopv = isFundQuote ? toNumber(fields[78]) : null;
+  const latestNav = isFundQuote ? toNumber(fields[81]) : null;
 
   return {
     code,
@@ -189,7 +198,9 @@ export function parseTencentQuote(raw: string, code: string): Quote | null {
     percent,
     yesterday,
     source: "tencent",
-    board: parseBoard(code, fields[61]),
+    board,
+    ...(iopv !== null && iopv > 0 ? { iopv } : {}),
+    ...(latestNav !== null && latestNav > 0 ? { latestNav } : {}),
     currency: fields[82] || "CNY",
     ...(open !== null ? { open } : {}),
     ...(change !== null ? { change } : {}),
