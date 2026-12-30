@@ -34,6 +34,7 @@ type RangeKey =
   | "ALL"
   | "custom";
 type Theme = "light" | "dark";
+type FundView = "exchange" | "offExchange";
 type StreamState = "connecting" | "live" | "reconnecting";
 type View = "market" | "search" | "settings";
 
@@ -420,9 +421,23 @@ function getInitialTradeMode(): TradingMode {
   return "real";
 }
 
+function getInitialFundView(): FundView {
+  try {
+    const saved = window.localStorage.getItem("tdqt.fundView");
+    if (saved === "exchange" || saved === "offExchange") {
+      return saved;
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return "exchange";
+}
+
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [tradeMode, setTradeMode] = useState<TradingMode>(getInitialTradeMode);
+  const [fundView, setFundView] = useState<FundView>(getInitialFundView);
   const [view, setView] = useState<View>("market");
   const [chartMenu, setChartMenu] = useState<{
     x: number;
@@ -446,6 +461,10 @@ export default function App() {
   const [streamState, setStreamState] = useState<StreamState>("connecting");
   const [liveQuote, setLiveQuote] = useState<Quote | null>(null);
   const [klineCode, setKlineCode] = useState("");
+  const [exchangeFundNav, setExchangeFundNav] = useState<{
+    nav: number;
+    date: string;
+  } | null>(null);
 
   const [addCode, setAddCode] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
@@ -488,6 +507,14 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [tradeMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tdqt.fundView", fundView);
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [fundView]);
 
   useEffect(() => {
     try {
@@ -593,6 +620,64 @@ export default function App() {
   selectedCodeRef.current = selectedCode;
   const itemsRef = useRef<WatchItem[]>([]);
   itemsRef.current = items;
+
+  const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
+  const isFundSelected =
+    selectedItem?.market === "OF" ||
+    isFundCode(selectedItem?.code ?? "");
+  const selectedIsFundAsset =
+    Boolean(selectedItem) &&
+    (selectedItem?.assetType === "fund" ||
+      isFundSelected ||
+      isFundCode(selectedItem?.code ?? ""));
+  const selectedIsExchangeFund =
+    selectedIsFundAsset &&
+    !isFundSelected &&
+    !isFundCode(selectedItem?.code ?? "");
+  const isOffExchangeView =
+    selectedIsFundAsset &&
+    (isFundSelected ||
+      (selectedIsExchangeFund && fundView === "offExchange"));
+  const fundChartCode = selectedItem
+    ? selectedItem.code.replace(/^(OF|SH|SZ)/, "")
+    : "";
+
+  useEffect(() => {
+    setExchangeFundNav(null);
+
+    if (!selectedCode || !selectedIsExchangeFund || fundView !== "exchange") {
+      return;
+    }
+
+    let cancelled = false;
+    const to = new Date();
+    const from = new Date(to);
+    from.setDate(from.getDate() - 10);
+    const code = selectedCode.replace(/^(SH|SZ)/, "");
+
+    api
+      .fundNav(code, { from: toDateInput(from), to: toDateInput(to) })
+      .then((history) => {
+        if (cancelled) {
+          return;
+        }
+
+        const last = history.items[history.items.length - 1];
+
+        if (last && Number.isFinite(last.nav)) {
+          setExchangeFundNav({ nav: last.nav, date: last.date });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setExchangeFundNav(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCode, selectedIsExchangeFund, fundView]);
 
   const applyRealtimeQuotes = useCallback((payload: QuotesStreamPayload) => {
     const updateMap = new Map(payload.items.map((item) => [item.code, item]));
@@ -754,7 +839,7 @@ export default function App() {
   }, [klines]);
 
   useEffect(() => {
-    if (!selectedCode || isFundCode(selectedCode) || !isKlinePeriod(period)) {
+    if (!selectedCode || isOffExchangeView || !isKlinePeriod(period)) {
       setKlines([]);
       klinesRef.current = [];
       setKlinesLoading(false);
@@ -794,10 +879,10 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedCode, period]);
+  }, [selectedCode, period, isOffExchangeView]);
 
   useEffect(() => {
-    if (!selectedCode || isFundCode(selectedCode) || !isKlinePeriod(period)) {
+    if (!selectedCode || isOffExchangeView || !isKlinePeriod(period)) {
       return;
     }
 
@@ -856,7 +941,7 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [selectedCode, period]);
+  }, [selectedCode, period, isOffExchangeView]);
 
   function handleLeftResizeStart(event: ReactMouseEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -882,7 +967,10 @@ export default function App() {
     document.addEventListener("mouseup", handleUp);
   }
 
-  async function addWatchByCode(rawCode: string) {
+  async function addWatchByCode(
+    rawCode: string,
+    assetType?: "stock" | "fund"
+  ) {
     if (adding) {
       return;
     }
@@ -900,7 +988,7 @@ export default function App() {
     setStockSuggestions([]);
 
     try {
-      const response = await api.addWatch(code);
+      const response = await api.addWatch(code, assetType);
       setAddCode("");
       setItems((previous) => {
         if (previous.some((item) => item.code === response.item.code)) {
@@ -1113,9 +1201,7 @@ export default function App() {
     };
   }, [viewMenuOpen]);
 
-  const selectedItem = items.find((item) => item.code === selectedCode) ?? null;
-  const isFundSelected = selectedItem?.market === "OF";
-  const visibleRangeOptions = isFundSelected
+  const visibleRangeOptions = isOffExchangeView
     ? rangeOptions.filter((option) => fundRangeKeys.includes(option.value))
     : rangeOptions.filter((option) => !fundOnlyRangeKeys.includes(option.value));
   const periodLabel =
@@ -1132,12 +1218,12 @@ export default function App() {
     isIntradayRange(rangeKey) || rangeKey === "ALL" ? null : currentRange.to;
   const viewKey = `${selectedCode}|${period}|${rangeKey}|${currentRange.from}|${currentRange.to}`;
   useEffect(() => {
-    if (isFundSelected && !fundRangeKeys.includes(rangeKey)) {
+    if (isOffExchangeView && !fundRangeKeys.includes(rangeKey)) {
       setRangeKey("3M");
-    } else if (!isFundSelected && fundOnlyRangeKeys.includes(rangeKey)) {
+    } else if (!isOffExchangeView && fundOnlyRangeKeys.includes(rangeKey)) {
       setRangeKey("3M");
     }
-  }, [isFundSelected, rangeKey]);
+  }, [isOffExchangeView, rangeKey]);
 
   const selectedAlerts = alerts.filter((rule) => rule.code === selectedCode);
   const alertCodes = new Set(
@@ -1205,6 +1291,26 @@ export default function App() {
                       <span>显示休市时数据</span>
                     </label>
                   )}
+                  <div className="view-menu-divider" role="separator" />
+                  <div className="view-menu-title">基金</div>
+                  <label className="view-menu-item view-menu-sub">
+                    <input
+                      type="radio"
+                      name="fund-view"
+                      checked={fundView === "exchange"}
+                      onChange={() => setFundView("exchange")}
+                    />
+                    <span>场内</span>
+                  </label>
+                  <label className="view-menu-item view-menu-sub">
+                    <input
+                      type="radio"
+                      name="fund-view"
+                      checked={fundView === "offExchange"}
+                      onChange={() => setFundView("offExchange")}
+                    />
+                    <span>场外</span>
+                  </label>
                 </div>
               )}
             </div>
@@ -1407,7 +1513,7 @@ export default function App() {
                         type="button"
                         className="fund-suggest-item"
                         onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => void addWatchByCode(item.code)}
+                        onClick={() => void addWatchByCode(item.code, "stock")}
                       >
                         <span className="fund-suggest-code">{item.stockCode}</span>
                         <span className="fund-suggest-name">{item.name}</span>
@@ -1429,7 +1535,7 @@ export default function App() {
                         type="button"
                         className="fund-suggest-item"
                         onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => void addWatchByCode(item.code)}
+                        onClick={() => void addWatchByCode(item.code, "fund")}
                       >
                         <span className="fund-suggest-code">{item.fundCode}</span>
                         <span className="fund-suggest-name">{item.name}</span>
@@ -1481,7 +1587,7 @@ export default function App() {
                     <div className="watch-main">
                       <div className="watch-name">
                         {item.name || displayAssetCode(item.code)}
-                        {item.market === "OF" && (
+                        {(item.market === "OF" || item.assetType === "fund") && (
                           <span className="fund-badge">基金</span>
                         )}
                       </div>
@@ -1609,7 +1715,7 @@ export default function App() {
             )}
 
             <div className="chart-controls">
-              {!isFundSelected && (
+              {!isOffExchangeView && (
                 <div className="segmented" role="group" aria-label="K线周期">
                   {periodOptions.map((option) => (
                     <button
@@ -1656,7 +1762,7 @@ export default function App() {
                 ))}
               </div>
 
-              {selectedItem && !isFundSelected && (
+              {selectedItem && !isOffExchangeView && (
                 <button
                   type="button"
                   className={`btn small${showOrderBook ? " primary" : ""}`}
@@ -1666,7 +1772,8 @@ export default function App() {
                 </button>
               )}
 
-              {isKlinePeriod(period) &&
+              {!isOffExchangeView &&
+                isKlinePeriod(period) &&
                 !isIntradayRange(rangeKey) &&
                 rangeKey === "custom" && (
                 <div className="custom-range">
@@ -1697,22 +1804,50 @@ export default function App() {
             </div>
           </div>
 
-          {selectedItem && (
+          {selectedItem && !(selectedIsExchangeFund && fundView === "offExchange") && (
             <div className="quote-stats" aria-label="行情数据">
-              {buildQuoteStats(selectedItem.quote, selectedItem.code).map(
-                (stat) => (
-                  <div className="quote-stat" key={stat.label}>
-                    <span className="quote-stat-label">{stat.label}</span>
-                    <span
-                      className={`quote-stat-value ${
-                        stat.tone ? stat.tone : ""
-                      }`}
-                    >
-                      {stat.value}
-                    </span>
-                  </div>
-                )
-              )}
+              {[
+                ...buildQuoteStats(selectedItem.quote, selectedItem.code),
+                ...(selectedIsExchangeFund &&
+                exchangeFundNav &&
+                selectedItem.quote?.now
+                  ? (() => {
+                      const premium =
+                        exchangeFundNav.nav > 0
+                          ? ((selectedItem.quote.now - exchangeFundNav.nav) /
+                              exchangeFundNav.nav) *
+                            100
+                          : null;
+
+                      if (premium === null || !Number.isFinite(premium)) {
+                        return [];
+                      }
+
+                      return [
+                        {
+                          label: "最新净值",
+                          value: `${formatFundNav(exchangeFundNav.nav)} (${exchangeFundNav.date})`,
+                        },
+                        {
+                          label: "折溢价率",
+                          value: `${premium >= 0 ? "溢价" : "折价"} ${Math.abs(premium).toFixed(2)}%`,
+                          tone: percentClass(premium),
+                        },
+                      ];
+                    })()
+                  : []),
+              ].map((stat) => (
+                <div className="quote-stat" key={stat.label}>
+                  <span className="quote-stat-label">{stat.label}</span>
+                  <span
+                    className={`quote-stat-value ${
+                      stat.tone ? stat.tone : ""
+                    }`}
+                  >
+                    {stat.value}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
 
@@ -1806,7 +1941,7 @@ export default function App() {
             onContextMenu={(event) => {
               if (
                 !selectedItem ||
-                (!isFundSelected && !isKlinePeriod(period))
+                (!isOffExchangeView && !isKlinePeriod(period))
               ) {
                 return;
               }
@@ -1820,9 +1955,9 @@ export default function App() {
           >
             <div className="chart-main">
               {selectedItem ? (
-                isFundSelected ? (
+                isOffExchangeView ? (
                   <FundChart
-                    code={selectedItem.code}
+                    code={fundChartCode}
                     from={rangeStart}
                     to={rangeEnd}
                     theme={theme}
@@ -1863,7 +1998,7 @@ export default function App() {
               )}
             </div>
 
-            {selectedItem && showOrderBook && !isFundSelected && (
+            {selectedItem && showOrderBook && !isOffExchangeView && (
               <OrderBook
                 code={selectedItem.code}
                 quote={selectedItem.quote}
@@ -1881,7 +2016,7 @@ export default function App() {
                 period: isKlinePeriod(period) ? period : "day",
                 from: rangeKey === "ALL" ? "" : currentRange.from,
                 to: rangeKey === "ALL" ? "" : currentRange.to,
-                isFund: isFundSelected,
+                isFund: isOffExchangeView,
               }}
               onClose={() => {
                 setChatOpen(false);

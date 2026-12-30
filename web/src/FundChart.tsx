@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ColorType,
   CrosshairMode,
@@ -23,6 +23,21 @@ type Props = {
   to: string | null;
   theme: Theme;
 };
+
+type CurveKey = "nav" | "accumulated";
+
+function pointValue(point: FundNavPoint, curve: CurveKey): number {
+  if (
+    curve === "accumulated" &&
+    point.accumulatedNav !== null &&
+    point.accumulatedNav !== undefined &&
+    Number.isFinite(point.accumulatedNav)
+  ) {
+    return point.accumulatedNav;
+  }
+
+  return point.nav;
+}
 
 const palettes = {
   light: {
@@ -74,12 +89,70 @@ export function FundChart({ code, from, to, theme }: Props) {
   const chartRef = useRef<IChartApi | null>(null);
   const lineRef = useRef<ISeriesApi<"Line"> | null>(null);
   const pointsRef = useRef<FundNavPoint[]>([]);
+  const valueAtRef = useRef<(point: FundNavPoint) => number>(
+    (point) => point.nav
+  );
   const [items, setItems] = useState<FundNavPoint[]>([]);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"nav" | "money" | "empty">("nav");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [curve, setCurve] = useState<CurveKey>("nav");
+
+  useEffect(() => {
+    setCurve("nav");
+  }, [code]);
+
+  const hasAccumulated = useMemo(
+    () =>
+      items.some(
+        (point) =>
+          point.accumulatedNav !== null &&
+          point.accumulatedNav !== undefined &&
+          Number.isFinite(point.accumulatedNav)
+      ),
+    [items]
+  );
+  const effectiveCurve: CurveKey =
+    curve === "accumulated" && hasAccumulated ? "accumulated" : "nav";
+
+  const rangeStats = useMemo(() => {
+    if (items.length < 2) {
+      return null;
+    }
+
+    const values = items
+      .map((point) => pointValue(point, effectiveCurve))
+      .filter((value) => Number.isFinite(value));
+
+    if (values.length < 2) {
+      return null;
+    }
+
+    const first = values[0];
+    const last = values[values.length - 1];
+    const rangeReturn = first > 0 ? (last / first - 1) * 100 : null;
+    let peak = values[0];
+    let maxDrawdown = 0;
+    let currentDrawdown = 0;
+
+    for (const value of values) {
+      if (value > peak) {
+        peak = value;
+      }
+
+      const drawdown = peak > 0 ? (value / peak - 1) * 100 : 0;
+
+      if (drawdown < maxDrawdown) {
+        maxDrawdown = drawdown;
+      }
+
+      currentDrawdown = drawdown;
+    }
+
+    return { rangeReturn, maxDrawdown, currentDrawdown };
+  }, [items, effectiveCurve]);
 
   useEffect(() => {
     let cancelled = false;
@@ -234,7 +307,11 @@ export function FundChart({ code, from, to, theme }: Props) {
       }
 
       setHoverIndex(index);
-      chart.setCrosshairPosition(point.nav, point.date as Time, series);
+      chart.setCrosshairPosition(
+        valueAtRef.current(point),
+        point.date as Time,
+        series
+      );
     };
 
     const handlePointerLeave = () => {
@@ -263,6 +340,7 @@ export function FundChart({ code, from, to, theme }: Props) {
 
   useEffect(() => {
     pointsRef.current = items;
+    valueAtRef.current = (point) => pointValue(point, effectiveCurve);
     const series = lineRef.current;
     const chart = chartRef.current;
 
@@ -273,12 +351,12 @@ export function FundChart({ code, from, to, theme }: Props) {
     series.setData(
       items.map((point) => ({
         time: point.date as Time,
-        value: point.nav,
+        value: pointValue(point, effectiveCurve),
       }))
     );
     chart.timeScale().fitContent();
     setHoverIndex(null);
-  }, [items, theme]);
+  }, [items, effectiveCurve, theme]);
 
   const activeIndex =
     hoverIndex !== null && hoverIndex >= 0 && hoverIndex < items.length
@@ -298,8 +376,34 @@ export function FundChart({ code, from, to, theme }: Props) {
   return (
     <div className="candle-wrap intraday-wrap">
       <div className="candle-legend">
-        <div className="legend-row">
-          <span className="legend-date">基金净值走势</span>
+        <div className="legend-row fund-nav-legend">
+          <span className="legend-date">
+            {effectiveCurve === "accumulated" ? "累计净值走势" : "单位净值走势"}
+          </span>
+          <div
+            className="segmented fund-curve-switch"
+            role="group"
+            aria-label="净值曲线"
+          >
+            <button
+              type="button"
+              className={effectiveCurve === "nav" ? "active" : undefined}
+              onClick={() => setCurve("nav")}
+            >
+              单位净值
+            </button>
+            <button
+              type="button"
+              className={
+                effectiveCurve === "accumulated" ? "active" : undefined
+              }
+              disabled={!hasAccumulated}
+              title={hasAccumulated ? "累计净值走势" : "暂无累计净值数据"}
+              onClick={() => setCurve("accumulated")}
+            >
+              累计净值
+            </button>
+          </div>
           {active ? (
             <>
               <span>
@@ -325,6 +429,25 @@ export function FundChart({ code, from, to, theme }: Props) {
             <span className="legend-empty">基金净值走势</span>
           )}
         </div>
+        {rangeStats && !loading && !error && (
+          <div className="legend-row fund-nav-stats">
+            <span>
+              区间涨幅{" "}
+              <b className={toneClass(rangeStats.rangeReturn)}>
+                {formatPercent(rangeStats.rangeReturn)}
+              </b>
+            </span>
+            <span>
+              最大回撤 <b className="down">{formatPercent(rangeStats.maxDrawdown)}</b>
+            </span>
+            <span>
+              当前回撤{" "}
+              <b className={rangeStats.currentDrawdown < 0 ? "down" : undefined}>
+                {formatPercent(rangeStats.currentDrawdown)}
+              </b>
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="chart-plot">

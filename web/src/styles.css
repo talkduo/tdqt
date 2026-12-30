@@ -573,6 +573,19 @@ button:disabled {
   color: var(--text-soft);
 }
 
+.view-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+.view-menu-title {
+  padding: 4px 12px 2px;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.5px;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border-strong);
@@ -690,6 +703,16 @@ button:disabled {
 
 .ma-item b {
   font-weight: 600;
+}
+
+.fund-curve-switch button {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.fund-nav-stats {
+  color: var(--muted);
 }
 
 .chart-plot {

@@ -3,7 +3,11 @@ import type { FastifyInstance } from "fastify";
 import { query } from "../db";
 import { getCachedQuotes, refreshQuotesAndCache, saveQuotes } from "../quoteCache";
 import { realtimeHub } from "../realtime";
-import { fundWatchCode, getFundDirectoryMap } from "../funds";
+import {
+  fundWatchCode,
+  getFundDirectoryMap,
+  isExchangeTradedFund,
+} from "../funds";
 import { fetchQuote, normalizeStockCode, StockInputError } from "../stocks";
 
 type WatchRow = {
@@ -16,7 +20,27 @@ type WatchRow = {
 
 type AddBody = {
   code?: unknown;
+  assetType?: unknown;
 };
+
+type FundDirectoryMap = Awaited<ReturnType<typeof getFundDirectoryMap>>;
+
+function resolveAssetType(
+  code: string,
+  fundMap: FundDirectoryMap | null
+): "stock" | "fund" {
+  if (/^OF\d{6}$/.test(code)) {
+    return "fund";
+  }
+
+  const match = code.match(/^(?:SH|SZ)(\d{6})$/);
+
+  if (match && fundMap?.has(match[1]) && isExchangeTradedFund(match[1], "", "")) {
+    return "fund";
+  }
+
+  return "stock";
+}
 
 const quoteFreshMs = 3000;
 
@@ -48,6 +72,10 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
       realtimeHub.kick();
     }
 
+    const fundMap = rows.some((row) => !row.code.startsWith("OF"))
+      ? await getFundDirectoryMap().catch(() => null)
+      : null;
+
     const items = await Promise.all(
       rows.map(async (row) => {
         const entry = cached[row.code];
@@ -66,6 +94,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
           code: row.code,
           name,
           market: row.market,
+          assetType: resolveAssetType(row.code, fundMap),
           createdAt: row.created_at,
           quote: entry?.quote ?? null,
           error: null,
@@ -81,6 +110,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
     const trimmedRaw = rawCode.trim();
     let code = normalizeStockCode(rawCode);
     let quote;
+    let autoFundDirectory: FundDirectoryMap | null = null;
 
     try {
       quote = await fetchQuote(code);
@@ -90,6 +120,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
       const fundMap = /^\d{6}$/.test(trimmedRaw)
         ? await getFundDirectoryMap().catch(() => null)
         : null;
+      autoFundDirectory = fundMap;
 
       if (fundMap?.has(trimmedRaw)) {
         const fundCode = fundWatchCode(trimmedRaw);
@@ -122,6 +153,20 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
 
     saveQuotes([quote]);
 
+    const hintedType =
+      request.body?.assetType === "fund" || request.body?.assetType === "stock"
+        ? request.body.assetType
+        : null;
+    const fundMap =
+      hintedType === "fund"
+        ? null
+        : autoFundDirectory ??
+          (code.startsWith("OF")
+            ? null
+            : await getFundDirectoryMap().catch(() => null));
+    const assetType =
+      hintedType ?? resolveAssetType(code, fundMap);
+
     const row = rows[0];
 
     realtimeHub.notifyWatchlistChanged();
@@ -133,6 +178,7 @@ export async function watchlistRoutes(app: FastifyInstance): Promise<void> {
         code: row.code,
         name: row.name,
         market: row.market,
+        assetType,
         createdAt: row.created_at,
         quote,
         error: null,

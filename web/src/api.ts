@@ -101,6 +101,7 @@ export type WatchItem = {
   code: string;
   name: string;
   market: string;
+  assetType?: "stock" | "fund";
   createdAt: string;
   quote: Quote | null;
   error: string | null;
@@ -321,11 +322,14 @@ export const api = {
     return request("/api/watchlist");
   },
 
-  addWatch(code: string): Promise<{ item: WatchItem }> {
+  addWatch(
+    code: string,
+    assetType?: "stock" | "fund"
+  ): Promise<{ item: WatchItem }> {
     return request("/api/watchlist", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
+      body: JSON.stringify(assetType ? { code, assetType } : { code }),
     });
   },
 
