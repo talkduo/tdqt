@@ -1009,79 +1009,92 @@ export async function fetchFundNavHistory(
 ): Promise<FundNavHistory> {
   const fundCode = normalizeFundCode(code);
   const watchCode = `OF${fundCode}`;
-  const meta = await getFundMeta(fundCode).catch(() => null);
-  let name = meta?.name || "";
-  const isMoney = /货币/.test(meta?.type ?? "") || /货币/.test(name);
-
-  if (isMoney) {
-    return {
-      code: watchCode,
-      fundCode,
-      name: name || `基金${fundCode}`,
-      kind: "money",
-      items: [],
-    };
-  }
-
   const cached = fundNavCache.get(fundCode);
+  let name = cached?.name || "";
   let items: FundNavPoint[];
   let kind: FundNavHistory["kind"] = "nav";
 
   if (cached && Date.now() - cached.at < navCacheTtlMs) {
-    name = cached.name || name;
     items = cached.items;
   } else {
-    let akItems: FundNavPoint[] = [];
-    let akKind: FundNavHistory["kind"] = "nav";
+    const meta = await getFundMeta(fundCode).catch(() => null);
+    name = meta?.name || "";
+    const isMoney = /货币/.test(meta?.type ?? "") || /货币/.test(name);
 
-    try {
-      const result = await akshareCall<{
-        kind?: "nav" | "money" | "empty";
-        items?: FundNavPoint[];
-      }>("nav", { code: fundCode, money: false }, 30000);
-
-      if (result.kind) {
-        akKind = result.kind;
-      }
-
-      if (Array.isArray(result.items)) {
-        akItems = result.items
-          .map((point) => ({
-            date: String(point.date ?? ""),
-            nav: Number(point.nav),
-            accumulatedNav:
-              point.accumulatedNav === null || point.accumulatedNav === undefined
-                ? null
-                : Number(point.accumulatedNav),
-            changePercent:
-              point.changePercent === null || point.changePercent === undefined
-                ? null
-                : Number(point.changePercent),
-          }))
-          .filter((point) => Boolean(point.date) && Number.isFinite(point.nav) && point.nav > 0);
-      }
-    } catch {
-      akItems = [];
+    if (isMoney) {
+      return {
+        code: watchCode,
+        fundCode,
+        name: name || `基金${fundCode}`,
+        kind: "money",
+        items: [],
+      };
     }
 
-    if (akItems.length > 0) {
-      items = akItems;
-      kind = akKind;
-      fundNavCache.set(fundCode, { at: Date.now(), name, items });
-    } else {
-      const file = await fetchFundNavFile(fundCode);
-      name = name || file.name;
-      items = file.items;
-      kind = file.items.length > 0 ? "nav" : "empty";
+    items = [];
 
-      if (name) {
-        fundNavCache.set(fundCode, { at: Date.now(), name, items });
+    // 优先直连东方财富历史净值文件（单次请求即可获得成立以来单位/累计净值，速度远快于 Python worker）
+    try {
+      const file = await fetchFundNavFile(fundCode);
+      if (file.items.length > 0) {
+        items = file.items;
+        name = file.name || name;
+        kind = "nav";
       }
+    } catch {
+      // 文件接口失败时回退 AkShare
+    }
+
+    if (items.length === 0) {
+      try {
+        const result = await akshareCall<{
+          kind?: "nav" | "money" | "empty";
+          items?: FundNavPoint[];
+        }>("nav", { code: fundCode, money: false }, 30000);
+
+        if (result.kind) {
+          kind = result.kind;
+        }
+
+        if (Array.isArray(result.items)) {
+          items = result.items
+            .map((point) => ({
+              date: String(point.date ?? ""),
+              nav: Number(point.nav),
+              accumulatedNav:
+                point.accumulatedNav === null ||
+                point.accumulatedNav === undefined
+                  ? null
+                  : Number(point.accumulatedNav),
+              changePercent:
+                point.changePercent === null ||
+                point.changePercent === undefined
+                  ? null
+                  : Number(point.changePercent),
+            }))
+            .filter(
+              (point) =>
+                Boolean(point.date) &&
+                Number.isFinite(point.nav) &&
+                point.nav > 0
+            );
+        }
+
+        if (items.length === 0 && kind === "nav") {
+          kind = "empty";
+        }
+      } catch {
+        kind = "empty";
+      }
+    }
+
+    if (items.length > 0 || name) {
+      fundNavCache.set(fundCode, { at: Date.now(), name, items });
     }
   }
 
   if (!name) {
-    name = meta?.name || `基金${fundCode}`;
+    name = `基金${fundCode}`;
   }
 
   const filtered = items.filter((point) => {

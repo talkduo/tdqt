@@ -846,42 +846,61 @@ export default function App() {
     ? selectedItem.code.replace(/^(OF|SH|SZ)/, "")
     : "";
 
-  useEffect(() => {
-    setExchangeFundNav(null);
+  const quoteIopv = selectedItem?.quote?.iopv;
+  const quoteLatestNav = selectedItem?.quote?.latestNav;
 
-    if (!selectedCode || !selectedIsExchangeFund) {
+  useEffect(() => {
+    if (
+      !selectedCode ||
+      !selectedIsExchangeFund ||
+      quoteIopv ||
+      quoteLatestNav
+    ) {
+      setExchangeFundNav(null);
       return;
     }
 
     let cancelled = false;
-    const to = new Date();
-    const from = new Date(to);
-    from.setDate(from.getDate() - 10);
-    const code = selectedCode.replace(/^(SH|SZ)/, "");
+    const timer = window.setTimeout(() => {
+      if (cancelled) {
+        return;
+      }
 
-    api
-      .fundNav(code, { from: toDateInput(from), to: toDateInput(to) })
-      .then((history) => {
-        if (cancelled) {
-          return;
-        }
+      const to = new Date();
+      const from = new Date(to);
+      from.setDate(from.getDate() - 10);
+      const code = selectedCode.replace(/^(SH|SZ)/, "");
 
-        const last = history.items[history.items.length - 1];
+      api
+        .fundNav(code, { from: toDateInput(from), to: toDateInput(to) })
+        .then((history) => {
+          if (cancelled) {
+            return;
+          }
 
-        if (last && Number.isFinite(last.nav)) {
-          setExchangeFundNav({ nav: last.nav, date: last.date });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setExchangeFundNav(null);
-        }
-      });
+          const last = history.items[history.items.length - 1];
+
+          if (last && Number.isFinite(last.nav)) {
+            setExchangeFundNav({ nav: last.nav, date: last.date });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setExchangeFundNav(null);
+          }
+        });
+    }, 1200);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [selectedCode, selectedIsExchangeFund]);
+  }, [
+    selectedCode,
+    selectedIsExchangeFund,
+    quoteIopv,
+    quoteLatestNav,
+  ]);
 
   const applyRealtimeQuotes = useCallback((payload: QuotesStreamPayload) => {
     const updateMap = new Map(payload.items.map((item) => [item.code, item]));
@@ -1037,6 +1056,7 @@ export default function App() {
   }, [selectedCode]);
 
   const klinesRef = useRef<Kline[]>([]);
+  const klineCacheRef = useRef<Map<string, Kline[]>>(new Map());
 
   useEffect(() => {
     klinesRef.current = klines;
@@ -1051,25 +1071,36 @@ export default function App() {
       return;
     }
 
+    const cacheKey = `${selectedCode}|${period}|${priceAdjust}`;
+    const cachedRows = klineCacheRef.current.get(cacheKey);
     let cancelled = false;
-    setKlines([]);
-    klinesRef.current = [];
-    setKlineCode("");
-    setKlinesLoading(true);
+
+    if (cachedRows) {
+      klinesRef.current = cachedRows;
+      setKlines(cachedRows);
+      setKlineCode(selectedCode);
+      setKlinesLoading(false);
+    } else {
+      setKlines([]);
+      klinesRef.current = [];
+      setKlineCode("");
+      setKlinesLoading(true);
+    }
     setKlinesError(null);
 
-    // 首次加载该股票/周期的全部历史 K 线（后端 SQLite 本地缓存），前端只拉一次
+    // 首次加载该股票/周期的全部历史 K 线（后端 SQLite 本地缓存），再次切换直接复用前端缓存
     api
       .klines(selectedCode, { period, adjust: priceAdjust, full: true })
       .then((response) => {
         if (!cancelled) {
+          klineCacheRef.current.set(cacheKey, response.items);
           klinesRef.current = response.items;
           setKlines(response.items);
           setKlineCode(selectedCode);
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
+        if (!cancelled && !cachedRows) {
           setKlines([]);
           setKlinesError(error instanceof Error ? error.message : "K线加载失败");
         }
@@ -1132,6 +1163,10 @@ export default function App() {
             left.date.localeCompare(right.date)
           );
           klinesRef.current = merged;
+          klineCacheRef.current.set(
+            `${selectedCode}|${period}|${priceAdjust}`,
+            merged
+          );
           setKlines(merged);
           setKlineCode(selectedCode);
         })

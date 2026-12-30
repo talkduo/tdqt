@@ -183,10 +183,18 @@ export async function getCachedKlines(
     const fetchedAt = Date.parse(meta.fetched_at);
 
     if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt > freshMs) {
-      try {
-        await refreshRecent(code, period, adjust);
-      } catch {
-        // 增量刷新失败时继续使用本地缓存
+      if (from || to) {
+        // 区间增量同步需要拿到最新数据，等待刷新完成
+        try {
+          await refreshRecent(code, period, adjust);
+        } catch {
+          // 增量刷新失败时继续使用本地缓存
+        }
+      } else {
+        // 全量历史请求直接返回本地缓存，后台刷新，避免切换股票时被上游网络阻塞
+        void refreshRecent(code, period, adjust).catch(() => {
+          // 后台刷新失败不影响当前使用缓存
+        });
       }
     }
   }

@@ -28,6 +28,13 @@ type Props = {
 };
 
 type CurveKey = FundCurveMode;
+type FundNavResponse = Awaited<ReturnType<typeof api.fundNav>>;
+
+const NAV_HISTORY_CACHE_TTL = 60_000;
+const navHistoryCache = new Map<
+  string,
+  { at: number; result: FundNavResponse }
+>();
 
 function pointValue(point: FundNavPoint, curve: CurveKey): number {
   if (
@@ -191,6 +198,18 @@ export function FundChart({
 
   useEffect(() => {
     let cancelled = false;
+    const cacheKey = `${code}|${from ?? ""}|${to ?? ""}`;
+    const cached = navHistoryCache.get(cacheKey);
+
+    if (cached && Date.now() - cached.at < NAV_HISTORY_CACHE_TTL) {
+      setItems(cached.result.items);
+      setName(cached.result.name);
+      setKind(cached.result.kind ?? "nav");
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
@@ -201,6 +220,7 @@ export function FundChart({
           return;
         }
 
+        navHistoryCache.set(cacheKey, { at: Date.now(), result });
         setItems(result.items);
         setName(result.name);
         setKind(result.kind ?? "nav");
@@ -413,7 +433,11 @@ export function FundChart({
       <div className="candle-legend">
         <div className="legend-row fund-nav-legend">
           <span className="legend-date">
-            {effectiveCurve === "accumulated" ? "累计净值走势" : "单位净值走势"}
+            {effectiveCurve === "accumulated"
+              ? "累计净值走势"
+              : curve === "accumulated" && !hasAccumulated && items.length > 0
+                ? "单位净值走势（暂无累计净值）"
+                : "单位净值走势"}
           </span>
           <div
             className="segmented fund-curve-switch"
@@ -422,18 +446,19 @@ export function FundChart({
           >
             <button
               type="button"
-              className={effectiveCurve === "nav" ? "active" : undefined}
+              className={curve === "nav" ? "active" : undefined}
               onClick={() => setCurve("nav")}
             >
               单位净值
             </button>
             <button
               type="button"
-              className={
-                effectiveCurve === "accumulated" ? "active" : undefined
+              className={curve === "accumulated" ? "active" : undefined}
+              title={
+                hasAccumulated
+                  ? "累计净值走势"
+                  : "暂无累计净值数据，当前按单位净值展示"
               }
-              disabled={!hasAccumulated}
-              title={hasAccumulated ? "累计净值走势" : "暂无累计净值数据"}
               onClick={() => setCurve("accumulated")}
             >
               累计净值
