@@ -151,6 +151,10 @@ export function TradingPage({
   const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [positionCounts, setPositionCounts] = useState<Record<TradeMarket, number>>({
+    stock: 0,
+    fund: 0,
+  });
 
   const logic = tradeMode === "real" ? realTrading : simulatedTrading;
 
@@ -214,12 +218,24 @@ export function TradingPage({
         setLoading(true);
       }
       try {
-        const [nextAccount, nextOrders] = await Promise.all([
+        const otherMarket: TradeMarket = market === "stock" ? "fund" : "stock";
+        const [nextAccount, nextOrders, otherAccount] = await Promise.all([
           logic.getAccount(market),
           logic.listOrders(market),
+          logic.getAccount(otherMarket).catch(() => null),
         ]);
         setAccount(nextAccount);
         setOrders(nextOrders);
+        setPositionCounts((prev) => ({
+          stock:
+            market === "stock"
+              ? nextAccount.positions.length
+              : otherAccount?.positions.length ?? prev.stock,
+          fund:
+            market === "fund"
+              ? nextAccount.positions.length
+              : otherAccount?.positions.length ?? prev.fund,
+        }));
         setError(null);
       } catch (loadError) {
         if (!silent) {
@@ -701,14 +717,14 @@ export function TradingPage({
                 className={market === "stock" ? "active" : undefined}
                 onClick={() => setMarket("stock")}
               >
-                股票（{stockItems.length}）
+                股票（{positionCounts.stock}）
               </button>
               <button
                 type="button"
                 className={market === "fund" ? "active" : undefined}
                 onClick={() => setMarket("fund")}
               >
-                场外基金（{fundItems.length}）
+                场外基金（{positionCounts.fund}）
               </button>
             </div>
             <button
