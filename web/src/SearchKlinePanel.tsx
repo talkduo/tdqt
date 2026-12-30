@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { api, type AiSearchItem, type Kline } from "./api";
-import { CandleChart } from "./CandleChart";
+import { CandleChart, type MaPeriod } from "./CandleChart";
 import { FundChart } from "./FundChart";
 import { IntradayChart, type IntradayMode } from "./IntradayChart";
 
@@ -36,6 +36,7 @@ type Props = {
   theme: Theme;
   sessionSplit?: boolean;
   showBreakData?: boolean;
+  enabledMaPeriods?: readonly MaPeriod[];
   leftCollapsed?: boolean;
   onExpandLeft?: () => void;
   onSelect: (item: AiSearchItem) => void;
@@ -134,6 +135,7 @@ export function SearchKlinePanel({
   theme,
   sessionSplit = true,
   showBreakData = true,
+  enabledMaPeriods,
   leftCollapsed = false,
   onExpandLeft,
   onSelect,
@@ -344,6 +346,7 @@ export function SearchKlinePanel({
             rangeStart={quick?.from ?? null}
             rangeEnd={quick?.to ?? null}
             realtime={false}
+            enabledMaPeriods={enabledMaPeriods}
           />
         )}
       </div>

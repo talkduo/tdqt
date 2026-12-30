@@ -11,7 +11,11 @@ import {
   type QuotesStreamPayload,
   type WatchItem,
 } from "./api";
-import { CandleChart } from "./CandleChart";
+import {
+  CandleChart,
+  MA_PERIODS,
+  type MaPeriod,
+} from "./CandleChart";
 import { ChartChat } from "./ChartChat";
 import { FundChart } from "./FundChart";
 import { IntradayChart } from "./IntradayChart";
@@ -421,6 +425,25 @@ function getInitialTradeMode(): TradingMode {
   return "real";
 }
 
+function getInitialMaPeriods(): MaPeriod[] {
+  try {
+    const saved = window.localStorage.getItem("tdqt.maPeriods");
+
+    if (saved) {
+      const parsed = JSON.parse(saved) as unknown;
+
+      if (Array.isArray(parsed)) {
+        const list = MA_PERIODS.filter((period) => parsed.includes(period));
+        return list;
+      }
+    }
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+
+  return [...MA_PERIODS];
+}
+
 function getInitialFundView(): FundView {
   try {
     const saved = window.localStorage.getItem("tdqt.fundView");
@@ -438,6 +461,9 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [tradeMode, setTradeMode] = useState<TradingMode>(getInitialTradeMode);
   const [fundView, setFundView] = useState<FundView>(getInitialFundView);
+  const [enabledMaPeriods, setEnabledMaPeriods] = useState<MaPeriod[]>(
+    getInitialMaPeriods
+  );
   const [view, setView] = useState<View>("market");
   const [chartMenu, setChartMenu] = useState<{
     x: number;
@@ -515,6 +541,17 @@ export default function App() {
       // 忽略本地存储不可用的情况
     }
   }, [fundView]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "tdqt.maPeriods",
+        JSON.stringify(enabledMaPeriods)
+      );
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+  }, [enabledMaPeriods]);
 
   useEffect(() => {
     try {
@@ -1311,6 +1348,31 @@ export default function App() {
                     />
                     <span>场外</span>
                   </label>
+                  <div className="view-menu-divider" role="separator" />
+                  <div className="view-menu-title">股票</div>
+                  {MA_PERIODS.map((period) => (
+                    <label
+                      key={period}
+                      className="view-menu-item view-menu-sub"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={enabledMaPeriods.includes(period)}
+                        onChange={(event) =>
+                          setEnabledMaPeriods((previous) =>
+                            event.target.checked
+                              ? MA_PERIODS.filter(
+                                  (value) =>
+                                    value === period ||
+                                    previous.includes(value)
+                                )
+                              : previous.filter((value) => value !== period)
+                          )
+                        }
+                      />
+                      <span>{period}日移动平均线</span>
+                    </label>
+                  ))}
                 </div>
               )}
             </div>
@@ -1401,6 +1463,7 @@ export default function App() {
           theme={theme}
           sessionSplit={sessionSplit}
           showBreakData={showBreakData}
+          enabledMaPeriods={enabledMaPeriods}
           onWatchAdded={() => {
             void loadWatchlist();
             void loadAlertState();
@@ -1974,6 +2037,7 @@ export default function App() {
                     rangeStart={rangeStart}
                     rangeEnd={rangeEnd}
                     realtime={false}
+                    enabledMaPeriods={enabledMaPeriods}
                   />
                 ) : (
                   <IntradayChart

@@ -22,6 +22,9 @@ import { formatAxisTime, formatCrosshairTime } from "./chartTime";
 
 type Theme = "light" | "dark";
 
+export const MA_PERIODS = [5, 10, 20, 30, 60, 120] as const;
+export type MaPeriod = (typeof MA_PERIODS)[number];
+
 type Props = {
   data: Kline[];
   loading: boolean;
@@ -33,6 +36,7 @@ type Props = {
   rangeStart: string | null;
   rangeEnd: string | null;
   realtime: boolean;
+  enabledMaPeriods?: readonly MaPeriod[];
 };
 
 type CandlePoint = {
@@ -55,12 +59,20 @@ type Legend = {
   changePercent: number;
 };
 
-const maConfigs = [
-  { period: 5, color: "#f59e0b", key: "ma5" },
-  { period: 10, color: "#3b82f6", key: "ma10" },
-  { period: 20, color: "#a855f7", key: "ma20" },
-  { period: 60, color: "#9ca3af", key: "ma60" },
-] as const;
+const maBaseConfigs: Array<{
+  period: MaPeriod;
+  key: string;
+  light: string;
+  dark: string;
+}> = [
+  // 5 日白色、10 日黄色、20 日紫色、30 日绿色、60 日红色、120 日蓝色
+  { period: 5, key: "ma5", light: "#111827", dark: "#ffffff" },
+  { period: 10, key: "ma10", light: "#c77700", dark: "#f5c518" },
+  { period: 20, key: "ma20", light: "#9333ea", dark: "#b57bff" },
+  { period: 30, key: "ma30", light: "#15803d", dark: "#34d399" },
+  { period: 60, key: "ma60", light: "#dc2626", dark: "#f87171" },
+  { period: 120, key: "ma120", light: "#2563eb", dark: "#60a5fa" },
+];
 
 const chartPalettes = {
   light: {
@@ -243,6 +255,7 @@ export function CandleChart({
   rangeStart,
   rangeEnd,
   realtime,
+  enabledMaPeriods = MA_PERIODS,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -288,8 +301,19 @@ export function CandleChart({
     return list;
   }, [data]);
 
+  const activeMaConfigs = useMemo(
+    () =>
+      maBaseConfigs
+        .filter((config) => enabledMaPeriods.includes(config.period))
+        .map((config) => ({
+          ...config,
+          color: theme === "dark" ? config.dark : config.light,
+        })),
+    [enabledMaPeriods, theme]
+  );
+
   const maData = useMemo(() => {
-    return maConfigs.map((config) => {
+    return maBaseConfigs.map((config) => {
       const points: LineData<Time>[] = [];
       let sum = 0;
 
@@ -448,11 +472,11 @@ export function CandleChart({
       scaleMargins: { top: 0.12, bottom: 0 },
     });
 
-    const maSeries = maConfigs.map((config) =>
+    const maSeries = maBaseConfigs.map((config) =>
       chart.addSeries(
         LineSeries,
         {
-          color: config.color,
+          color: theme === "dark" ? config.dark : config.light,
           lineWidth: 1,
           priceLineVisible: false,
           lastValueVisible: false,
@@ -681,7 +705,13 @@ export function CandleChart({
         lastValueVisible: realtime,
         priceLineVisible: false,
       });
-      maSeries.forEach((series) => series.applyOptions({ priceFormat }));
+      maSeries.forEach((series, index) => {
+        const config = maBaseConfigs[index];
+        series.applyOptions({
+          priceFormat,
+          visible: config ? enabledMaPeriods.includes(config.period) : true,
+        });
+      });
     }
 
     if (realtime) {
@@ -706,7 +736,10 @@ export function CandleChart({
     volumeSeries.setData(volumeData);
 
     maSeries.forEach((series, index) => {
-      series.setData(maData[index]?.points ?? []);
+      const config = maBaseConfigs[index];
+      const visible = config ? enabledMaPeriods.includes(config.period) : true;
+      series.applyOptions({ visible });
+      series.setData(visible ? maData[index]?.points ?? [] : []);
     });
 
     if (rows.length > 0 && viewKeyRef.current !== viewKey) {
@@ -733,7 +766,16 @@ export function CandleChart({
     lastRowCountRef.current = rows.length;
     setHover(null);
     setLivePatch(null);
-  }, [rows, maData, theme, viewKey, realtime, rangeStart, rangeEnd]);
+  }, [
+    rows,
+    maData,
+    theme,
+    viewKey,
+    realtime,
+    rangeStart,
+    rangeEnd,
+    enabledMaPeriods,
+  ]);
 
   useEffect(() => {
     const candleSeries = candleRef.current;
@@ -788,10 +830,14 @@ export function CandleChart({
 
     const maSeries = maRef.current;
 
-    maConfigs.forEach((config, index) => {
+    maBaseConfigs.forEach((config, index) => {
       const series = maSeries[index];
 
-      if (!series || rows.length < config.period) {
+      if (
+        !series ||
+        !enabledMaPeriods.includes(config.period) ||
+        rows.length < config.period
+      ) {
         return;
       }
 
@@ -822,7 +868,7 @@ export function CandleChart({
         previousClose
       )
     );
-  }, [liveQuote, rows, theme, realtime]);
+  }, [liveQuote, rows, theme, realtime, enabledMaPeriods]);
 
   const latestRow = rows.length > 0 ? rows[rows.length - 1] : null;
   const latestLegend = latestRow
@@ -845,7 +891,11 @@ export function CandleChart({
     if (liveActive && active.date === liveActive.date) {
       const values: Record<string, number> = {};
 
-      for (const config of maConfigs) {
+      for (const config of maBaseConfigs) {
+        if (!enabledMaPeriods.includes(config.period)) {
+          continue;
+        }
+
         if (rows.length < config.period) {
           continue;
         }
@@ -898,26 +948,28 @@ export function CandleChart({
                 量 <b>{formatVolume(active.volume)}</b>
               </span>
             </div>
-            <div className="legend-row ma-row">
-              {maConfigs.map((config) => {
-                const value = maValues?.[config.key];
+            {activeMaConfigs.length > 0 && (
+              <div className="legend-row ma-row">
+                {activeMaConfigs.map((config) => {
+                  const value = maValues?.[config.key];
 
-                return (
-                  <span
-                    key={config.key}
-                    className="ma-item"
-                    style={{ color: config.color }}
-                  >
-                    MA{config.period}{" "}
-                    <b style={{ color: config.color }}>
-                      {value === undefined
-                        ? "--"
-                        : value.toFixed(precision)}
-                    </b>
-                  </span>
-                );
-              })}
-            </div>
+                  return (
+                    <span
+                      key={config.key}
+                      className="ma-item"
+                      style={{ color: config.color }}
+                    >
+                      MA{config.period}{" "}
+                      <b style={{ color: config.color }}>
+                        {value === undefined
+                          ? "--"
+                          : value.toFixed(precision)}
+                      </b>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </>
         ) : (
           <div className="legend-row">

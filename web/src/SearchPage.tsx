@@ -14,6 +14,7 @@ import {
   type SearchTaskEvent,
   type SearchTaskSummary,
 } from "./api";
+import type { MaPeriod } from "./CandleChart";
 import { SearchKlinePanel } from "./SearchKlinePanel";
 
 type Theme = "light" | "dark";
@@ -23,6 +24,7 @@ type SearchPageProps = {
   theme: Theme;
   sessionSplit: boolean;
   showBreakData: boolean;
+  enabledMaPeriods?: readonly MaPeriod[];
   onWatchAdded: () => void;
   onOpenSettings: () => void;
 };
@@ -172,6 +174,7 @@ export function SearchPage({
   theme,
   sessionSplit,
   showBreakData,
+  enabledMaPeriods,
   onWatchAdded,
   onOpenSettings,
 }: SearchPageProps) {
@@ -1005,6 +1008,7 @@ export function SearchPage({
               theme={theme}
               sessionSplit={sessionSplit}
               showBreakData={showBreakData}
+              enabledMaPeriods={enabledMaPeriods}
               leftCollapsed={!leftVisible}
               onExpandLeft={() => setLeftClosed(false)}
               onSelect={(next) => openPreview(next.code)}
