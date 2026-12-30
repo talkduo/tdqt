@@ -1,5 +1,12 @@
 import { stocks } from "stock-api";
 import { fetchFundQuote, fetchFundQuotes, isFundWatchCode } from "./funds";
+import {
+  getQuoteSourceConfig,
+  isQuoteSourceReady,
+  markQuoteSourceDown,
+  markQuoteSourceSuccess,
+  type QuoteSourceName,
+} from "./quoteSourceConfig";
 import { fetchSinaQuotes, fetchTencentQuotes } from "./tencentQuote";
 
 export type KlinePeriod = "day" | "week" | "month";
@@ -122,25 +129,6 @@ export function normalizeStockCode(raw: string): string {
   );
 }
 
-type QuoteSourceName = "tencent" | "sina" | "eastmoney" | "auto";
-
-const quoteSourceOrder: QuoteSourceName[] = [
-  "tencent",
-  "sina",
-  "eastmoney",
-  "auto",
-];
-const quoteSourceCooldownMs = 30_000;
-const quoteSourceDownUntil = new Map<QuoteSourceName, number>();
-
-function quoteSourceReady(source: QuoteSourceName): boolean {
-  return Date.now() >= (quoteSourceDownUntil.get(source) ?? 0);
-}
-
-function markQuoteSourceDown(source: QuoteSourceName): void {
-  quoteSourceDownUntil.set(source, Date.now() + quoteSourceCooldownMs);
-}
-
 function convertProviderQuote(
   stock: Quote | null | undefined,
   code: string,
@@ -176,18 +164,24 @@ async function fetchStockQuotesByChain(
   codes: string[]
 ): Promise<Map<string, Quote>> {
   const found = new Map<string, Quote>();
+  const config = await getQuoteSourceConfig();
   let missing = [...codes];
 
-  for (const source of quoteSourceOrder) {
+  for (const source of config.order) {
     if (missing.length === 0) {
       break;
     }
 
-    if (!quoteSourceReady(source)) {
+    if (config.disabled.includes(source)) {
+      continue;
+    }
+
+    if (!isQuoteSourceReady(source)) {
       continue;
     }
 
     let gotAny = false;
+    let failureMessage: string | null = null;
 
     try {
       if (source === "tencent") {
@@ -248,12 +242,15 @@ async function fetchStockQuotesByChain(
           }
         }
       }
-    } catch {
-      // 当前数据源不可用，切换下一个
+    } catch (error) {
+      failureMessage =
+        error instanceof Error ? error.message : "数据源请求失败";
     }
 
-    if (!gotAny) {
-      markQuoteSourceDown(source);
+    if (gotAny) {
+      markQuoteSourceSuccess(source);
+    } else {
+      markQuoteSourceDown(source, failureMessage ?? "未返回有效行情数据");
     }
 
     missing = codes.filter((code) => !found.has(code));

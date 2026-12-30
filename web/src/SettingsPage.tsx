@@ -6,6 +6,7 @@ import {
   type AlertEvent,
   type AlertRule,
   type MailSettings,
+  type QuoteSourceItem,
 } from "./api";
 
 type FormMessage = { type: "ok" | "error"; text: string };
@@ -92,6 +93,28 @@ export function SettingsPage() {
   const [aiTesting, setAiTesting] = useState(false);
   const [aiMessage, setAiMessage] = useState<FormMessage | null>(null);
 
+  const [quoteSources, setQuoteSources] = useState<QuoteSourceItem[]>([]);
+  const [defaultSourceOrder, setDefaultSourceOrder] = useState<string[]>([]);
+  const [quoteSourceLoading, setQuoteSourceLoading] = useState(true);
+  const [quoteSourceSaving, setQuoteSourceSaving] = useState(false);
+  const [quoteSourceMessage, setQuoteSourceMessage] =
+    useState<FormMessage | null>(null);
+
+  const loadQuoteSources = useCallback(async () => {
+    try {
+      const settings = await api.getQuoteSourceSettings();
+      setQuoteSources(settings.items);
+      setDefaultSourceOrder(settings.defaultOrder);
+    } catch (error) {
+      setQuoteSourceMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "加载行情数据源失败",
+      });
+    } finally {
+      setQuoteSourceLoading(false);
+    }
+  }, []);
+
   const loadAi = useCallback(async () => {
     try {
       const settings = await api.getAiSettings();
@@ -143,8 +166,9 @@ export function SettingsPage() {
   useEffect(() => {
     void loadMail();
     void loadAi();
+    void loadQuoteSources();
     void loadRuleData();
-  }, [loadMail, loadAi, loadRuleData]);
+  }, [loadMail, loadAi, loadQuoteSources, loadRuleData]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -274,6 +298,82 @@ export function SettingsPage() {
     }
   }
 
+  function handleMoveQuoteSource(index: number, direction: -1 | 1) {
+    setQuoteSourceMessage(null);
+    setQuoteSources((previous) => {
+      const target = index + direction;
+
+      if (target < 0 || target >= previous.length) {
+        return previous;
+      }
+
+      const next = [...previous];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next.map((item, itemIndex) => ({
+        ...item,
+        order: itemIndex + 1,
+      }));
+    });
+  }
+
+  function handleToggleQuoteSource(id: string, enabled: boolean) {
+    setQuoteSourceMessage(null);
+    setQuoteSources((previous) =>
+      previous.map((item) => (item.id === id ? { ...item, enabled } : item))
+    );
+  }
+
+  function handleResetQuoteSources() {
+    setQuoteSourceMessage(null);
+    const order =
+      defaultSourceOrder.length > 0
+        ? defaultSourceOrder
+        : quoteSources.map((item) => item.id);
+    const lookup = new Map(quoteSources.map((item) => [item.id, item]));
+    const next = order
+      .map((id, index) => {
+        const item = lookup.get(id);
+        return item ? { ...item, enabled: true, order: index + 1 } : null;
+      })
+      .filter((item): item is QuoteSourceItem => Boolean(item));
+
+    setQuoteSources(next);
+    setQuoteSourceMessage({
+      type: "ok",
+      text: "已恢复默认数据源顺序并全部启用，点击保存配置生效",
+    });
+  }
+
+  async function handleSaveQuoteSources() {
+    if (quoteSourceSaving) {
+      return;
+    }
+
+    setQuoteSourceSaving(true);
+    setQuoteSourceMessage(null);
+
+    try {
+      const order = quoteSources.map((item) => item.id);
+      const disabled = quoteSources
+        .filter((item) => !item.enabled)
+        .map((item) => item.id);
+      const saved = await api.saveQuoteSourceSettings({ order, disabled });
+      setQuoteSources(saved.items);
+      setDefaultSourceOrder(saved.defaultOrder);
+      setQuoteSourceMessage({
+        type: "ok",
+        text: saved.message || "行情数据源配置已保存",
+      });
+    } catch (error) {
+      setQuoteSourceMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "保存行情数据源失败",
+      });
+    } finally {
+      setQuoteSourceSaving(false);
+    }
+  }
+
   async function handleToggleRule(rule: AlertRule) {
     setRuleMessage(null);
 
@@ -318,6 +418,131 @@ export function SettingsPage() {
 
   return (
     <div className="settings-page">
+      <section className="settings-section">
+        <div className="section-head">
+          <h2>行情数据源设置</h2>
+          <span className="section-hint">
+            按优先级依次尝试，当前数据源不可用时自动切换下一个；失败的数据源冷却 30 秒后重试
+          </span>
+        </div>
+
+        {quoteSourceLoading ? (
+          <div className="settings-empty">正在加载行情数据源...</div>
+        ) : (
+          <div className="quote-source-list">
+            <div className="quote-source-head">
+              <span>优先级</span>
+              <span>数据源</span>
+              <span>启用</span>
+              <span>状态</span>
+              <span>最近成功</span>
+            </div>
+            {quoteSources.map((item, index) => (
+              <div className="quote-source-item" key={item.id}>
+                <div className="quote-source-order">
+                  <span>{index + 1}</span>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    title="上移"
+                    disabled={index === 0 || quoteSourceSaving}
+                    onClick={() => handleMoveQuoteSource(index, -1)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    title="下移"
+                    disabled={
+                      index === quoteSources.length - 1 || quoteSourceSaving
+                    }
+                    onClick={() => handleMoveQuoteSource(index, 1)}
+                  >
+                    ↓
+                  </button>
+                </div>
+                <div>
+                  <div className="quote-source-name">{item.name}</div>
+                  <div className="quote-source-desc">{item.description}</div>
+                </div>
+                <label className="quote-source-toggle">
+                  <input
+                    type="checkbox"
+                    checked={item.enabled}
+                    disabled={quoteSourceSaving}
+                    onChange={(event) =>
+                      handleToggleQuoteSource(item.id, event.target.checked)
+                    }
+                  />
+                  <span>启用</span>
+                </label>
+                <div
+                  className={`quote-source-status ${
+                    !item.enabled
+                      ? "off"
+                      : item.cooldownRemainingMs > 0
+                        ? "warn"
+                        : "ok"
+                  }`}
+                  title={
+                    item.lastError ||
+                    (item.lastSuccessAt
+                      ? `最近成功：${formatTime(item.lastSuccessAt)}`
+                      : undefined)
+                  }
+                >
+                  {!item.enabled
+                    ? "已停用"
+                    : item.cooldownRemainingMs > 0
+                      ? `冷却中 ${Math.ceil(item.cooldownRemainingMs / 1000)}s`
+                      : "可用"}
+                </div>
+                <div className="quote-source-last" title={item.lastError || undefined}>
+                  {item.lastSuccessAt ? formatTime(item.lastSuccessAt) : "--"}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="form-actions">
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => void handleSaveQuoteSources()}
+            disabled={quoteSourceSaving || quoteSourceLoading}
+          >
+            {quoteSourceSaving ? "保存中" : "保存配置"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={handleResetQuoteSources}
+            disabled={
+              quoteSourceSaving ||
+              quoteSourceLoading ||
+              quoteSources.length === 0
+            }
+          >
+            恢复默认
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void loadQuoteSources()}
+            disabled={quoteSourceSaving || quoteSourceLoading}
+          >
+            刷新状态
+          </button>
+          {quoteSourceMessage && (
+            <span className={`form-message ${quoteSourceMessage.type}`}>
+              {quoteSourceMessage.text}
+            </span>
+          )}
+        </div>
+      </section>
+
       <section className="settings-section">
         <div className="section-head">
           <h2>AI 检索设置</h2>

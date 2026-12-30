@@ -198,6 +198,32 @@ export type AiSettingsInput = {
   model: string;
 };
 
+export type QuoteSourceItem = {
+  id: string;
+  name: string;
+  description: string;
+  order: number;
+  enabled: boolean;
+  available: boolean;
+  cooldownRemainingMs: number;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+  lastError: string | null;
+};
+
+export type QuoteSourceSettingsResponse = {
+  items: QuoteSourceItem[];
+  order: string[];
+  disabled: string[];
+  defaultOrder: string[];
+  message?: string;
+};
+
+export type QuoteSourceSettingsInput = {
+  order: string[];
+  disabled: string[];
+};
+
 export type AiSearchItem = {
   code: string;
   name: string;
@@ -486,6 +512,20 @@ export const api = {
 
   testAi(): Promise<{ ok: boolean; message: string }> {
     return request("/api/settings/ai/test", { method: "POST" });
+  },
+
+  getQuoteSourceSettings(): Promise<QuoteSourceSettingsResponse> {
+    return request("/api/settings/quote-sources");
+  },
+
+  saveQuoteSourceSettings(
+    input: QuoteSourceSettingsInput
+  ): Promise<QuoteSourceSettingsResponse> {
+    return request("/api/settings/quote-sources", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
   },
 
   aiSearch(query: string): Promise<AiSearchResult> {
