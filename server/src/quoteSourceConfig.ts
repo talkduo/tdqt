@@ -38,9 +38,14 @@ export const DEFAULT_QUOTE_SOURCE_ORDER: QuoteSourceName[] = [
   "auto",
 ];
 
+export const DEFAULT_QUOTE_REFRESH_INTERVAL_MS = 1000;
+export const MIN_QUOTE_REFRESH_INTERVAL_MS = 200;
+export const MAX_QUOTE_REFRESH_INTERVAL_MS = 60_000;
+
 export type QuoteSourceConfig = {
   order: QuoteSourceName[];
   disabled: QuoteSourceName[];
+  refreshIntervalMs: number;
 };
 
 const sourceCooldownMs = 30_000;
@@ -79,9 +84,25 @@ function isQuoteSourceName(value: unknown): value is QuoteSourceName {
   );
 }
 
+export function sanitizeQuoteRefreshIntervalMs(value: unknown): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+
+  if (!Number.isFinite(numeric)) {
+    return DEFAULT_QUOTE_REFRESH_INTERVAL_MS;
+  }
+
+  return Math.round(
+    Math.min(
+      MAX_QUOTE_REFRESH_INTERVAL_MS,
+      Math.max(MIN_QUOTE_REFRESH_INTERVAL_MS, numeric)
+    )
+  );
+}
+
 export function sanitizeQuoteSourceConfig(input: {
   order?: unknown;
   disabled?: unknown;
+  refreshIntervalMs?: unknown;
 }): QuoteSourceConfig {
   const rawOrder = Array.isArray(input.order)
     ? input.order.filter(isQuoteSourceName)
@@ -107,7 +128,11 @@ export function sanitizeQuoteSourceConfig(input: {
     rawDisabled.includes(source)
   );
 
-  return { order, disabled };
+  return {
+    order,
+    disabled,
+    refreshIntervalMs: sanitizeQuoteRefreshIntervalMs(input.refreshIntervalMs),
+  };
 }
 
 export async function getQuoteSourceConfig(): Promise<QuoteSourceConfig> {
@@ -119,13 +144,17 @@ export async function getQuoteSourceConfig(): Promise<QuoteSourceConfig> {
     const result = await query<{
       order_json: string;
       disabled_json: string;
-    }>("SELECT order_json, disabled_json FROM quote_source_settings WHERE id = 1");
+      refresh_interval_ms?: number | null;
+    }>(
+      "SELECT order_json, disabled_json, refresh_interval_ms FROM quote_source_settings WHERE id = 1"
+    );
     const row = result.rows[0];
 
     if (row) {
       cachedConfig = sanitizeQuoteSourceConfig({
         order: JSON.parse(row.order_json),
         disabled: JSON.parse(row.disabled_json),
+        refreshIntervalMs: row.refresh_interval_ms,
       });
       return cachedConfig;
     }
@@ -136,6 +165,7 @@ export async function getQuoteSourceConfig(): Promise<QuoteSourceConfig> {
   cachedConfig = {
     order: [...DEFAULT_QUOTE_SOURCE_ORDER],
     disabled: [],
+    refreshIntervalMs: DEFAULT_QUOTE_REFRESH_INTERVAL_MS,
   };
   return cachedConfig;
 }
@@ -143,19 +173,22 @@ export async function getQuoteSourceConfig(): Promise<QuoteSourceConfig> {
 export async function saveQuoteSourceConfig(input: {
   order?: unknown;
   disabled?: unknown;
+  refreshIntervalMs?: unknown;
 }): Promise<QuoteSourceConfig> {
   const config = sanitizeQuoteSourceConfig(input);
 
   await query(
-    `INSERT INTO quote_source_settings (id, order_json, disabled_json, updated_at)
-     VALUES (1, $1, $2, $3)
+    `INSERT INTO quote_source_settings (id, order_json, disabled_json, refresh_interval_ms, updated_at)
+     VALUES (1, $1, $2, $3, $4)
      ON CONFLICT(id) DO UPDATE SET
        order_json = excluded.order_json,
        disabled_json = excluded.disabled_json,
+       refresh_interval_ms = excluded.refresh_interval_ms,
        updated_at = excluded.updated_at`,
     [
       JSON.stringify(config.order),
       JSON.stringify(config.disabled),
+      config.refreshIntervalMs,
       new Date().toISOString(),
     ]
   );

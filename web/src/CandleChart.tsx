@@ -4,6 +4,7 @@ import {
   ColorType,
   CrosshairMode,
   createChart,
+  createSeriesMarkers,
   HistogramSeries,
   LineSeries,
   LineStyle,
@@ -19,6 +20,11 @@ import {
 
 import type { Kline, Quote } from "./api";
 import { formatAxisTime, formatCrosshairTime } from "./chartTime";
+import {
+  lightweightMarkerStyle,
+  resolveMarkersToDates,
+} from "./trading/markers";
+import type { TradeChartMarker } from "./trading/types";
 
 type Theme = "light" | "dark";
 
@@ -42,6 +48,7 @@ type Props = {
   realtime: boolean;
   enabledMaPeriods?: readonly MaPeriod[];
   showVolume?: boolean;
+  tradeMarkers?: TradeChartMarker[];
 };
 
 type CandlePoint = {
@@ -289,6 +296,7 @@ export function CandleChart({
   realtime,
   enabledMaPeriods = DEFAULT_MA_PERIODS,
   showVolume = true,
+  tradeMarkers = [],
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -825,6 +833,31 @@ export function CandleChart({
     rangeEnd,
     activeMaConfigs,
   ]);
+
+  useEffect(() => {
+    const series = realtime ? lineRef.current : candleRef.current;
+    if (!series) {
+      return;
+    }
+
+    const precision =
+      rows.length > 0 && rows[rows.length - 1].close < 10 ? 3 : 2;
+    const resolved = resolveMarkersToDates(
+      tradeMarkers,
+      rows.map((row) => row.date),
+      precision
+    );
+    const markers = resolved.map((marker) => ({
+      time: marker.time as Time,
+      ...lightweightMarkerStyle(marker.side),
+      size: 1 as const,
+      text: marker.text,
+    }));
+    const plugin = createSeriesMarkers(series, markers);
+    return () => {
+      plugin.detach();
+    };
+  }, [rows, tradeMarkers, theme, realtime]);
 
   useEffect(() => {
     const candleSeries = candleRef.current;

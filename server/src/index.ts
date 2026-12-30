@@ -11,6 +11,7 @@ import { realtimeHub } from "./realtime";
 import { ensureFundDirectory } from "./funds";
 import { aiRoutes } from "./routes/ai";
 import { quoteSourceSettingsRoutes } from "./routes/quoteSources";
+import { tradingRoutes } from "./routes/trading";
 import { realtimeRoutes } from "./routes/realtime";
 import { alertsRoutes } from "./routes/alerts";
 import { stocksRoutes, warmStockSearchCache } from "./routes/stocks";
@@ -58,6 +59,7 @@ async function main(): Promise<void> {
   await app.register(alertsRoutes);
   await app.register(aiRoutes);
   await app.register(quoteSourceSettingsRoutes);
+  await app.register(tradingRoutes);
 
   void ensureFundDirectory().catch(() => {
     // 启动时基金目录拉取失败不阻塞行情服务，稍后检索时重试

@@ -5,6 +5,11 @@ import {
   saveQuotes,
   type CachedQuoteEntry,
 } from "./quoteCache";
+import {
+  DEFAULT_QUOTE_REFRESH_INTERVAL_MS,
+  getQuoteSourceConfig,
+  MIN_QUOTE_REFRESH_INTERVAL_MS,
+} from "./quoteSourceConfig";
 import { fetchQuotesFast, type Quote, type QuoteResult } from "./stocks";
 
 export type RealtimeQuoteItem = {
@@ -23,7 +28,6 @@ export type QuotesPayload = {
 type Listener = (payload: QuotesPayload) => void;
 type ChangeListener = () => void;
 
-const activeIntervalMs = 2000;
 const idleIntervalMs = 10000;
 
 class RealtimeHub {
@@ -173,8 +177,13 @@ class RealtimeHub {
       if (this.started) {
         const active = this.listeners.size > 0 || hasActiveRules;
         const elapsed = Date.now() - startedAt;
+        const config = await getQuoteSourceConfig().catch(() => null);
+        const activeIntervalMs =
+          config?.refreshIntervalMs ?? DEFAULT_QUOTE_REFRESH_INTERVAL_MS;
         this.schedule(
-          active ? Math.max(500, activeIntervalMs - elapsed) : idleIntervalMs
+          active
+            ? Math.max(MIN_QUOTE_REFRESH_INTERVAL_MS, activeIntervalMs - elapsed)
+            : idleIntervalMs
         );
       }
     }

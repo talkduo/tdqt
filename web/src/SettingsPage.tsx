@@ -11,6 +11,13 @@ import {
 
 type FormMessage = { type: "ok" | "error"; text: string };
 
+type SettingsSectionId =
+  | "quoteSources"
+  | "ai"
+  | "mail"
+  | "alerts"
+  | "events";
+
 type MailForm = {
   smtpHost: string;
   smtpPort: string;
@@ -21,6 +28,14 @@ type MailForm = {
   fromEmail: string;
   recipientsText: string;
 };
+
+const QUOTE_REFRESH_OPTIONS = [
+  { value: 500, label: "0.5 秒 / 次" },
+  { value: 1000, label: "1 秒 / 次" },
+  { value: 2000, label: "2 秒 / 次" },
+  { value: 3000, label: "3 秒 / 次" },
+  { value: 5000, label: "5 秒 / 次" },
+];
 
 const emptyForm: MailForm = {
   smtpHost: "",
@@ -72,6 +87,8 @@ function fillForm(settings: MailSettings): MailForm {
 }
 
 export function SettingsPage() {
+  const [activeSection, setActiveSection] =
+    useState<SettingsSectionId>("quoteSources");
   const [mail, setMail] = useState<MailSettings | null>(null);
   const [form, setForm] = useState<MailForm>(emptyForm);
   const [loading, setLoading] = useState(true);
@@ -94,6 +111,9 @@ export function SettingsPage() {
   const [aiMessage, setAiMessage] = useState<FormMessage | null>(null);
 
   const [quoteSources, setQuoteSources] = useState<QuoteSourceItem[]>([]);
+  const [quoteRefreshIntervalMs, setQuoteRefreshIntervalMs] = useState(1000);
+  const [defaultQuoteRefreshIntervalMs, setDefaultQuoteRefreshIntervalMs] =
+    useState(1000);
   const [defaultSourceOrder, setDefaultSourceOrder] = useState<string[]>([]);
   const [quoteSourceLoading, setQuoteSourceLoading] = useState(true);
   const [quoteSourceSaving, setQuoteSourceSaving] = useState(false);
@@ -104,6 +124,8 @@ export function SettingsPage() {
     try {
       const settings = await api.getQuoteSourceSettings();
       setQuoteSources(settings.items);
+      setQuoteRefreshIntervalMs(settings.refreshIntervalMs);
+      setDefaultQuoteRefreshIntervalMs(settings.defaultRefreshIntervalMs);
       setDefaultSourceOrder(settings.defaultOrder);
     } catch (error) {
       setQuoteSourceMessage({
@@ -338,9 +360,10 @@ export function SettingsPage() {
       .filter((item): item is QuoteSourceItem => Boolean(item));
 
     setQuoteSources(next);
+    setQuoteRefreshIntervalMs(defaultQuoteRefreshIntervalMs);
     setQuoteSourceMessage({
       type: "ok",
-      text: "已恢复默认数据源顺序并全部启用，点击保存配置生效",
+      text: "已恢复默认数据源顺序、启用状态与请求频率，点击保存配置生效",
     });
   }
 
@@ -357,12 +380,18 @@ export function SettingsPage() {
       const disabled = quoteSources
         .filter((item) => !item.enabled)
         .map((item) => item.id);
-      const saved = await api.saveQuoteSourceSettings({ order, disabled });
+      const saved = await api.saveQuoteSourceSettings({
+        order,
+        disabled,
+        refreshIntervalMs: quoteRefreshIntervalMs,
+      });
       setQuoteSources(saved.items);
+      setQuoteRefreshIntervalMs(saved.refreshIntervalMs);
+      setDefaultQuoteRefreshIntervalMs(saved.defaultRefreshIntervalMs);
       setDefaultSourceOrder(saved.defaultOrder);
       setQuoteSourceMessage({
         type: "ok",
-        text: saved.message || "行情数据源配置已保存",
+        text: saved.message || "行情数据源与请求频率已保存",
       });
     } catch (error) {
       setQuoteSourceMessage({
@@ -413,17 +442,148 @@ export function SettingsPage() {
   }
 
   if (loading) {
-    return <div className="settings-page settings-loading">正在加载设置...</div>;
+    return <div className="settings-loading">正在加载设置...</div>;
   }
+
+  const enabledSourceCount = quoteSources.filter((item) => item.enabled).length;
 
   return (
     <div className="settings-page">
-      <section className="settings-section">
+      <aside className="settings-sidebar">
+        <div className="settings-dashboard-head">
+          <div className="settings-dashboard-title">设置中心</div>
+          <div className="settings-dashboard-sub">本地配置与运行状态</div>
+        </div>
+
+        <nav className="settings-nav" aria-label="设置板块">
+          <div className="settings-nav-group">数据与行情</div>
+          <button
+            type="button"
+            className={`settings-nav-item${
+              activeSection === "quoteSources" ? " active" : ""
+            }`}
+            aria-current={activeSection === "quoteSources" ? "page" : undefined}
+            onClick={() => setActiveSection("quoteSources")}
+          >
+            <span className="settings-nav-label">行情数据源</span>
+            <span
+              className={`settings-nav-badge ${
+                quoteSourceLoading
+                  ? ""
+                  : enabledSourceCount > 0
+                    ? "ok"
+                    : "warn"
+              }`}
+            >
+              {quoteSourceLoading
+                ? "加载中"
+                : `${enabledSourceCount}/${quoteSources.length} 启用`}
+            </span>
+          </button>
+
+          <div className="settings-nav-group">AI 与通知</div>
+          <button
+            type="button"
+            className={`settings-nav-item${
+              activeSection === "ai" ? " active" : ""
+            }`}
+            aria-current={activeSection === "ai" ? "page" : undefined}
+            onClick={() => setActiveSection("ai")}
+          >
+            <span className="settings-nav-label">AI 检索设置</span>
+            <span
+              className={`settings-nav-badge ${aiConfigured ? "ok" : "off"}`}
+            >
+              {aiConfigured ? "已配置" : "未配置"}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item${
+              activeSection === "mail" ? " active" : ""
+            }`}
+            aria-current={activeSection === "mail" ? "page" : undefined}
+            onClick={() => setActiveSection("mail")}
+          >
+            <span className="settings-nav-label">邮箱通知设置</span>
+            <span
+              className={`settings-nav-badge ${
+                mail?.configured ? "ok" : "off"
+              }`}
+            >
+              {mail?.configured ? "已配置" : "未配置"}
+            </span>
+          </button>
+
+          <div className="settings-nav-group">提醒与记录</div>
+          <button
+            type="button"
+            className={`settings-nav-item${
+              activeSection === "alerts" ? " active" : ""
+            }`}
+            aria-current={activeSection === "alerts" ? "page" : undefined}
+            onClick={() => setActiveSection("alerts")}
+          >
+            <span className="settings-nav-label">价格提醒规则</span>
+            <span className="settings-nav-badge">{alerts.length} 条</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item${
+              activeSection === "events" ? " active" : ""
+            }`}
+            aria-current={activeSection === "events" ? "page" : undefined}
+            onClick={() => setActiveSection("events")}
+          >
+            <span className="settings-nav-label">触发记录</span>
+            <span className="settings-nav-badge">{events.length} 条</span>
+          </button>
+        </nav>
+      </aside>
+
+      <div className="settings-content">
+      <section
+        className="settings-section"
+        hidden={activeSection !== "quoteSources"}
+      >
         <div className="section-head">
           <h2>行情数据源设置</h2>
           <span className="section-hint">
             按优先级依次尝试，当前数据源不可用时自动切换下一个；失败的数据源冷却 30 秒后重试
           </span>
+        </div>
+
+        <div className="quote-refresh-setting">
+          <div className="quote-refresh-copy">
+            <div className="quote-refresh-title">请求频率</div>
+            <div className="quote-refresh-desc">
+              实时行情轮询间隔，保存后立即生效；无订阅且无启用提醒时固定每 10 秒轮询一次
+            </div>
+          </div>
+          <label className="quote-refresh-control">
+            <span>实时行情</span>
+            <select
+              value={quoteRefreshIntervalMs}
+              disabled={quoteSourceSaving || quoteSourceLoading}
+              onChange={(event) => {
+                setQuoteSourceMessage(null);
+                setQuoteRefreshIntervalMs(Number(event.target.value));
+              }}
+            >
+              {QUOTE_REFRESH_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+              {!QUOTE_REFRESH_OPTIONS.some(
+                (option) => option.value === quoteRefreshIntervalMs
+              ) && (
+                <option value={quoteRefreshIntervalMs}>
+                  {quoteRefreshIntervalMs} 毫秒 / 次
+                </option>
+              )}
+            </select>
+          </label>
         </div>
 
         {quoteSourceLoading ? (
@@ -543,7 +703,10 @@ export function SettingsPage() {
         </div>
       </section>
 
-      <section className="settings-section">
+      <section
+        className="settings-section"
+        hidden={activeSection !== "ai"}
+      >
         <div className="section-head">
           <h2>AI 检索设置</h2>
           <span className="section-hint">
@@ -619,7 +782,10 @@ export function SettingsPage() {
         </form>
       </section>
 
-      <section className="settings-section">
+      <section
+        className="settings-section"
+        hidden={activeSection !== "mail"}
+      >
         <div className="section-head">
           <h2>邮箱通知设置</h2>
           <span className="section-hint">
@@ -782,7 +948,10 @@ export function SettingsPage() {
         </form>
       </section>
 
-      <section className="settings-section">
+      <section
+        className="settings-section"
+        hidden={activeSection !== "alerts"}
+      >
         <div className="section-head">
           <h2>价格提醒规则</h2>
           <span className="section-hint">
@@ -845,7 +1014,10 @@ export function SettingsPage() {
         )}
       </section>
 
-      <section className="settings-section">
+      <section
+        className="settings-section"
+        hidden={activeSection !== "events"}
+      >
         <div className="section-head">
           <h2>触发记录</h2>
           <span className="section-hint">
@@ -886,6 +1058,7 @@ export function SettingsPage() {
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 }

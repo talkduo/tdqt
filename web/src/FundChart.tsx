@@ -3,6 +3,7 @@ import {
   ColorType,
   CrosshairMode,
   createChart,
+  createSeriesMarkers,
   LineSeries,
   LineStyle,
   TickMarkType,
@@ -14,6 +15,11 @@ import {
 
 import { api, type FundCurveMode, type FundNavPoint } from "./api";
 import { formatAxisTime, formatCrosshairTime } from "./chartTime";
+import {
+  lightweightMarkerStyle,
+  resolveMarkersToDates,
+} from "./trading/markers";
+import type { TradeChartMarker } from "./trading/types";
 
 type Theme = "light" | "dark";
 
@@ -24,6 +30,7 @@ type Props = {
   theme: Theme;
   curve?: FundCurveMode;
   showStats?: boolean;
+  tradeMarkers?: TradeChartMarker[];
 };
 
 type CurveKey = FundCurveMode;
@@ -100,6 +107,7 @@ export function FundChart({
   theme,
   curve: curveProp,
   showStats = true,
+  tradeMarkers = [],
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -396,6 +404,29 @@ export function FundChart({
     chart.timeScale().fitContent();
     setHoverIndex(null);
   }, [items, effectiveCurve, theme]);
+
+  useEffect(() => {
+    const series = lineRef.current;
+    if (!series) {
+      return;
+    }
+
+    const resolved = resolveMarkersToDates(
+      tradeMarkers,
+      items.map((point) => point.date),
+      4
+    );
+    const markers = resolved.map((marker) => ({
+      time: marker.time as Time,
+      ...lightweightMarkerStyle(marker.side),
+      size: 1 as const,
+      text: marker.text,
+    }));
+    const plugin = createSeriesMarkers(series, markers);
+    return () => {
+      plugin.detach();
+    };
+  }, [tradeMarkers, items, theme, effectiveCurve]);
 
   const activeIndex =
     hoverIndex !== null && hoverIndex >= 0 && hoverIndex < items.length

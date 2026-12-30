@@ -3,6 +3,7 @@ import {
   ColorType,
   CrosshairMode,
   createChart,
+  createSeriesMarkers,
   HistogramSeries,
   LineSeries,
   LineStyle,
@@ -16,6 +17,11 @@ import {
 } from "lightweight-charts";
 
 import { api, type IntradayPoint, type Quote } from "./api";
+import {
+  formatTradeMarkerText,
+  lightweightMarkerStyle,
+} from "./trading/markers";
+import type { TradeChartMarker } from "./trading/types";
 
 type Theme = "light" | "dark";
 
@@ -35,6 +41,7 @@ type Props = {
   liveQuote: Quote | null;
   sessionSplit?: boolean;
   showBreakData?: boolean;
+  tradeMarkers?: TradeChartMarker[];
 };
 
 type LabelInfo = {
@@ -208,6 +215,7 @@ export function IntradayChart({
   liveQuote,
   sessionSplit = true,
   showBreakData = true,
+  tradeMarkers = [],
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -223,6 +231,7 @@ export function IntradayChart({
   const priceBridgeRefs = useRef<ISeriesApi<"Line">[]>([]);
   const avgBridgeRefs = useRef<ISeriesApi<"Line">[]>([]);
   const lastPriceSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const markerSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const sessionSplitRef = useRef(sessionSplit);
   const viewKeyRef = useRef("");
   const pointsRef = useRef<ChartPoint[]>([]);
@@ -711,6 +720,20 @@ export function IntradayChart({
     priceBridgeRefs.current = [];
     avgBridgeRefs.current = [];
     lastPriceSeriesRef.current = priceSeries;
+    // 隐藏折线仅用于承载模拟交易买卖点标记，不影响原有分时线
+    const markerSeries = chart.addSeries(
+      LineSeries,
+      {
+        color: "transparent",
+        lineWidth: 1,
+        lineVisible: false,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      },
+      0
+    );
+    markerSeriesRef.current = markerSeries;
     baseLineRef.current = null;
     baseLineOwnerRef.current = null;
     setSessionOverlay(
@@ -850,6 +873,7 @@ export function IntradayChart({
       priceBridgeRefs.current = [];
       avgBridgeRefs.current = [];
       lastPriceSeriesRef.current = null;
+      markerSeriesRef.current = null;
       setSessionOverlay(emptySessionOverlay);
     };
   }, [theme, mode, refreshSessionOverlay]);
@@ -1153,6 +1177,12 @@ export function IntradayChart({
     }
 
     volumeSeries.setData(volumeData);
+    markerSeriesRef.current?.setData(
+      points.map((point) => ({
+        time: point.chartTime as Time,
+        value: point.price,
+      }))
+    );
 
     if (baseLineRef.current && baseLineOwnerRef.current) {
       baseLineOwnerRef.current.removePriceLine(baseLineRef.current);
@@ -1244,6 +1274,61 @@ export function IntradayChart({
       value: liveQuote.now,
     });
   }, [liveQuote, points, theme, mode, latestQuoteDate]);
+
+  useEffect(() => {
+    const markerSeries = markerSeriesRef.current;
+    if (!markerSeries) {
+      return;
+    }
+
+    const byDate = new Map<string, ChartPoint[]>();
+    for (const point of points) {
+      const list = byDate.get(point.date);
+      if (list) {
+        list.push(point);
+      } else {
+        byDate.set(point.date, [point]);
+      }
+    }
+
+    const markers = tradeMarkers.flatMap((marker) => {
+      if (!Number.isFinite(marker.price) || marker.price <= 0) {
+        return [];
+      }
+      const list = byDate.get(marker.date);
+      if (!list || list.length === 0) {
+        return [];
+      }
+
+      let chosen = list[list.length - 1];
+      if (marker.timestamp && Number.isFinite(marker.timestamp)) {
+        let bestDiff = Number.POSITIVE_INFINITY;
+        for (const point of list) {
+          const pointMs = point.time > 1e12 ? point.time : point.time * 1000;
+          const diff = Math.abs(pointMs - marker.timestamp);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            chosen = point;
+          }
+        }
+      }
+
+      const precision = marker.price < 10 ? 3 : 2;
+      return [
+        {
+          time: chosen.chartTime as Time,
+          ...lightweightMarkerStyle(marker.side),
+          size: 1 as const,
+          text: formatTradeMarkerText(marker, precision),
+        },
+      ];
+    });
+
+    const plugin = createSeriesMarkers(markerSeries, markers);
+    return () => {
+      plugin.detach();
+    };
+  }, [tradeMarkers, points, theme, mode]);
 
   const baseline =
     points.at(-1)?.prevClose ?? prevClose ?? points.at(-1)?.price ?? null;

@@ -35,6 +35,8 @@ type Message = ChatSessionMessage & {
 type ChartChatProps = {
   context: ChartChatContext;
   onClose: () => void;
+  collapsed?: boolean;
+  hideCollapsedRail?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 };
 
@@ -77,13 +79,18 @@ function MarkdownContent({ content }: { content: string }) {
   );
 }
 
-export function ChartChat({ context, onClose, onCollapsedChange }: ChartChatProps) {
+export function ChartChat({
+  context,
+  onClose,
+  collapsed = false,
+  hideCollapsedRail = false,
+  onCollapsedChange,
+}: ChartChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [localLoading, setLocalLoading] = useState(false);
   const [serverPending, setServerPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // 同一股票/基金的任意周期、任意时间范围共用同一会话
   const assetCode = context.code.trim().toUpperCase();
@@ -280,11 +287,13 @@ export function ChartChat({ context, onClose, onCollapsedChange }: ChartChatProp
   }
 
   const updateCollapsed = (next: boolean) => {
-    setCollapsed(next);
     onCollapsedChange?.(next);
   };
 
   if (collapsed) {
+    if (hideCollapsedRail) {
+      return null;
+    }
     return (
       <aside className="chart-chat collapsed">
         <button

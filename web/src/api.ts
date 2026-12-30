@@ -1,3 +1,10 @@
+import type {
+  TradeAccount,
+  TradeMarket,
+  TradeOrder,
+  TradeOrderRequest,
+} from "./trading/types";
+
 export type OrderBookLevel = {
   price: number | null;
   volume: number | null;
@@ -215,13 +222,16 @@ export type QuoteSourceSettingsResponse = {
   items: QuoteSourceItem[];
   order: string[];
   disabled: string[];
+  refreshIntervalMs: number;
   defaultOrder: string[];
+  defaultRefreshIntervalMs: number;
   message?: string;
 };
 
 export type QuoteSourceSettingsInput = {
   order: string[];
   disabled: string[];
+  refreshIntervalMs: number;
 };
 
 export type AiSearchItem = {
@@ -320,6 +330,93 @@ export type ChartChatResult = {
 };
 
 export type KlineAdjust = "none" | "qfq" | "hfq";
+
+export type RealStockImportPreviewOrder = {
+  code: string;
+  name: string;
+  price: number;
+  quantity: number;
+  time: string;
+  amount: number;
+  duplicate: boolean;
+};
+
+export type RealStockImportPreview = {
+  warnings: string[];
+  skipped: number;
+  orders: RealStockImportPreviewOrder[];
+};
+
+export type RealFundImportPreviewOrder = {
+  code: string;
+  name: string;
+  amount: number;
+  time: string;
+  confirmDate: string;
+  nav: number;
+  ratePercent: number;
+  fee: number;
+  shares: number;
+  duplicate: boolean;
+};
+
+export type RealFundImportPreview = {
+  warnings: string[];
+  skipped: number;
+  orders: RealFundImportPreviewOrder[];
+};
+
+export type RealStockImportPreviewResponse = RealStockImportPreview & {
+  market: "stock";
+};
+
+export type RealFundImportPreviewResponse = RealFundImportPreview & {
+  market: "fund";
+};
+
+export type RealImportPreviewResponse =
+  | RealStockImportPreviewResponse
+  | RealFundImportPreviewResponse;
+
+export type RealImportConfirmResult = {
+  imported: number;
+  skipped: number;
+  warnings: string[];
+  addedWatchlist: number;
+  orders: Array<{
+    id: number;
+    code: string;
+    name: string;
+    time: string;
+    price?: number;
+    quantity?: number;
+    amount?: number;
+    fee?: number;
+    nav?: number;
+    shares?: number;
+    confirmDate?: string;
+  }>;
+};
+
+export type RealStockConfirmOrder = {
+  code: string;
+  name: string;
+  price: number;
+  quantity: number;
+  time: string;
+};
+
+export type RealFundConfirmOrder = {
+  code: string;
+  name: string;
+  amount: number;
+  time: string;
+  confirmDate: string;
+  nav: number;
+  ratePercent: number;
+  fee: number;
+  shares: number;
+};
 
 export type FundCurveMode = "nav" | "accumulated";
 
@@ -582,6 +679,87 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
+    });
+  },
+
+  getTradeAccount(
+    market: TradeMarket,
+    mode: "sim" | "real" = "sim"
+  ): Promise<{ account: TradeAccount; orders: TradeOrder[] }> {
+    return request(`/api/trading/account?market=${market}&mode=${mode}`);
+  },
+
+  listTradeOrders(
+    market: TradeMarket,
+    mode: "sim" | "real" = "sim"
+  ): Promise<{ orders: TradeOrder[] }> {
+    return request(`/api/trading/orders?market=${market}&mode=${mode}`);
+  },
+
+  placeTradeOrder(
+    input: TradeOrderRequest
+  ): Promise<{ order: TradeOrder }> {
+    return request("/api/trading/orders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  },
+
+  cancelTradeOrder(
+    market: TradeMarket,
+    orderId: string,
+    mode: "sim" | "real" = "sim"
+  ): Promise<{ order: TradeOrder }> {
+    return request(
+      `/api/trading/orders/${market}/${encodeURIComponent(orderId)}/cancel?mode=${mode}`,
+      { method: "POST" }
+    );
+  },
+
+  deleteTradePosition(
+    market: TradeMarket,
+    code: string,
+    mode: "sim" | "real" = "sim"
+  ): Promise<{ code: string; deleted: boolean }> {
+    return request(
+      `/api/trading/positions/${market}/${encodeURIComponent(code)}?mode=${mode}`,
+      { method: "DELETE" }
+    );
+  },
+
+  previewRealImportImage(
+    market: TradeMarket | "auto",
+    image: string,
+    purchaseRate = 0
+  ): Promise<RealImportPreviewResponse> {
+    return request("/api/trading/real/import/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ market, image, purchaseRate }),
+    });
+  },
+
+  previewRealImportRows(
+    market: TradeMarket,
+    rows: Array<Record<string, unknown>>,
+    purchaseRate = 0
+  ): Promise<RealImportPreviewResponse> {
+    return request("/api/trading/real/import/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ market, rows, purchaseRate }),
+    });
+  },
+
+  confirmRealImport(
+    market: TradeMarket,
+    orders: RealStockConfirmOrder[] | RealFundConfirmOrder[]
+  ): Promise<RealImportConfirmResult> {
+    return request("/api/trading/real/import/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ market, orders }),
     });
   },
 };

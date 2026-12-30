@@ -1,30 +1,44 @@
-// 模拟交易逻辑预留文件。
-// 当前仅预留接口，后续在此实现虚拟资金、模拟撮合、持仓与委托记录等能力。
+// 模拟交易逻辑。
+// 股票市场使用 aaeddy/stock 规则，场外基金使用 liujiayii/fund-plan 规则，
+// 具体记账、撮合与结算均在服务端 simTrading.ts 完成，这里负责调用模拟交易接口。
 
+import { api } from "../api";
 import type {
   TradeAccount,
+  TradeMarket,
   TradeOrder,
   TradeOrderRequest,
   TradingLogic,
 } from "./types";
 
-function notImplemented(action: string): never {
-  throw new Error(`模拟交易逻辑尚未实现：${action}`);
-}
-
 export const simulatedTrading: TradingLogic = {
   mode: "sim",
   label: "模拟交易",
-  async getAccount(): Promise<TradeAccount> {
-    return notImplemented("getAccount");
+
+  async getAccount(market: TradeMarket): Promise<TradeAccount> {
+    const result = await api.getTradeAccount(market, "sim");
+    return result.account;
   },
-  async placeOrder(_request: TradeOrderRequest): Promise<TradeOrder> {
-    return notImplemented("placeOrder");
+
+  async placeOrder(request: TradeOrderRequest): Promise<TradeOrder> {
+    const result = await api.placeTradeOrder({ ...request, mode: "sim" });
+    return result.order;
   },
-  async cancelOrder(_orderId: string): Promise<TradeOrder> {
-    return notImplemented("cancelOrder");
+
+  async cancelOrder(market: TradeMarket, orderId: string): Promise<TradeOrder> {
+    const result = await api.cancelTradeOrder(market, orderId, "sim");
+    return result.order;
   },
-  async listOrders(): Promise<TradeOrder[]> {
-    return notImplemented("listOrders");
+
+  async listOrders(market: TradeMarket): Promise<TradeOrder[]> {
+    const result = await api.listTradeOrders(market, "sim");
+    return result.orders;
+  },
+
+  async deletePosition(
+    market: TradeMarket,
+    code: string
+  ): Promise<{ code: string; deleted: boolean }> {
+    return api.deleteTradePosition(market, code, "sim");
   },
 };

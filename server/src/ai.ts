@@ -117,6 +117,23 @@ type ChatMessage = {
   tool_call_id?: string;
 };
 
+type VisionContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+type VisionMessage = {
+  role: "system" | "user" | "assistant";
+  content: string | VisionContentPart[] | null;
+};
+
+export type ExtractedTradeOrder = {
+  code: string;
+  name: string;
+  price: number;
+  quantity: number;
+  time: string | null;
+};
+
 type ToolDefinition = {
   type: "function";
   function: {
@@ -175,7 +192,7 @@ function aiMessage(error: unknown): string {
 
 async function chatCompletion(
   settings: AiSettings,
-  messages: ChatMessage[],
+  messages: Array<ChatMessage | VisionMessage>,
   tools?: ToolDefinition[],
   timeoutMs = 60000
 ): Promise<ChatMessage> {
@@ -3212,4 +3229,413 @@ ${dataTable}
       "AI 调用工具次数已达到上限，请尝试把问题描述得更具体后重试。",
     steps,
   };
+}
+
+/**
+ * 识别券商委托/成交列表截图，提取买入成交记录。
+ * 返回字段：股票代码、名称、成交价格、数量、成交时间。
+ */
+export async function extractTradeOrdersFromScreenshot(
+  imageDataUrl: string
+): Promise<ExtractedTradeOrder[]> {
+  const settings = await getAiSettings();
+  if (!isAiConfigured(settings)) {
+    throw new StockInputError(
+      "请先在设置页配置支持图像识别的 AI 接口（地址、API Key、模型）"
+    );
+  }
+
+  const message = await chatCompletion(
+    settings,
+    [
+      {
+        role: "system",
+        content:
+          "你是券商委托/成交列表截图识别器。只输出严格 JSON，不要输出解释、Markdown 或代码块。",
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text:
+              "请识别截图中的买入成交记录（已成交/成交明细；忽略撤单、未成交、卖出记录），提取每笔的股票名称、股票代码、成交价格、成交数量、成交时间。" +
+              "输出格式严格为 JSON：{\"orders\":[{\"code\":\"600519\",\"name\":\"贵州茅台\",\"price\":1500.50,\"quantity\":100,\"time\":\"2026-12-30 10:15:00\"}]}。" +
+              "股票代码：A股为6位数字（可带SH/SZ前缀），港股以HK开头；若截图只有代码没有名称，name 留空字符串；若只有名称没有代码，code 也留空字符串。" +
+              "价格、数量为数字；时间为截图中的成交时间（尽量保留日期和时分秒，若截图只有时分秒则只输出 HH:mm:ss）。没有识别到记录时输出 {\"orders\":[]}。",
+          },
+          {
+            type: "image_url",
+            image_url: { url: imageDataUrl },
+          },
+        ],
+      },
+    ],
+    undefined,
+    90000
+  );
+
+  const raw = typeof message.content === "string" ? message.content.trim() : "";
+  if (!raw) {
+    return [];
+  }
+
+  let cleaned = raw
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) {
+    const objectStart = cleaned.indexOf("{");
+    const arrayStart = cleaned.indexOf("[");
+    const start =
+      objectStart >= 0 && (arrayStart < 0 || objectStart < arrayStart)
+        ? objectStart
+        : arrayStart;
+    const end =
+      start >= 0 && cleaned[start] === "{"
+        ? cleaned.lastIndexOf("}")
+        : cleaned.lastIndexOf("]");
+    if (start >= 0 && end > start) {
+      cleaned = cleaned.slice(start, end + 1);
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    throw new StockUpstreamError("AI 识别结果不是合法 JSON，请尝试更清晰的截图");
+  }
+
+  const rawOrders = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray((parsed as { orders?: unknown }).orders)
+      ? (parsed as { orders: unknown[] }).orders
+      : [];
+
+  const results: ExtractedTradeOrder[] = [];
+  for (const item of rawOrders) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const code = typeof record.code === "string" ? record.code.trim() : "";
+    const name = typeof record.name === "string" ? record.name.trim() : "";
+    const price = Number(record.price);
+    const quantity = Number(record.quantity);
+    if (!Number.isFinite(price) || price <= 0) {
+      continue;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      continue;
+    }
+    if (!code && !name) {
+      continue;
+    }
+    const time =
+      typeof record.time === "string" && record.time.trim()
+        ? record.time.trim()
+        : null;
+    results.push({ code, name, price, quantity, time });
+  }
+
+  return results;
+}
+
+export type ExtractedFundOrder = {
+  code: string;
+  name: string;
+  amount: number;
+  time: string | null;
+  status: string;
+};
+
+/**
+ * 识别基金交易记录/委托截图，提取基金买入记录（含交易关闭记录以便过滤）。
+ */
+export async function extractFundOrdersFromScreenshot(
+  imageDataUrl: string
+): Promise<ExtractedFundOrder[]> {
+  const settings = await getAiSettings();
+  if (!isAiConfigured(settings)) {
+    throw new StockInputError(
+      "请先在设置页配置支持图像识别的 AI 接口（地址、API Key、模型）"
+    );
+  }
+
+  const message = await chatCompletion(
+    settings,
+    [
+      {
+        role: "system",
+        content:
+          "你是基金交易记录截图识别器。只输出严格 JSON，不要输出解释、Markdown 或代码块。",
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text:
+              "请识别截图中所有基金买入记录（包含显示“交易关闭”等状态的记录，后续再过滤；忽略卖出、收益明细等其他记录），提取每笔的基金名称、基金代码（截图未显示则留空）、买入金额（元）、下单时间、状态。" +
+              "输出格式严格为 JSON：{\"orders\":[{\"name\":\"招商国证2000指数增强A\",\"code\":\"\",\"amount\":200.00,\"time\":\"2026-12-25 15:12:43\",\"status\":\"买入\"}]}。" +
+              "其中 status 保留截图中的特殊状态（如“交易关闭”），没有特殊状态填“买入”；金额为数字；时间保留截图中的完整日期与时分秒，若只有时分秒则只输出 HH:mm:ss；若只有时间没有日期则留空。" +
+              "基金名称必须保留份额类别字母（如 A/C/QDII/FOF-LOF 等）。没有识别到记录时输出 {\"orders\":[]}。",
+          },
+          {
+            type: "image_url",
+            image_url: { url: imageDataUrl },
+          },
+        ],
+      },
+    ],
+    undefined,
+    90000
+  );
+
+  const raw = typeof message.content === "string" ? message.content.trim() : "";
+  if (!raw) {
+    return [];
+  }
+
+  let cleaned = raw
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) {
+    const objectStart = cleaned.indexOf("{");
+    const arrayStart = cleaned.indexOf("[");
+    const start =
+      objectStart >= 0 && (arrayStart < 0 || objectStart < arrayStart)
+        ? objectStart
+        : arrayStart;
+    const end =
+      start >= 0 && cleaned[start] === "{"
+        ? cleaned.lastIndexOf("}")
+        : cleaned.lastIndexOf("]");
+    if (start >= 0 && end > start) {
+      cleaned = cleaned.slice(start, end + 1);
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    throw new StockUpstreamError("AI 识别结果不是合法 JSON，请尝试更清晰的截图");
+  }
+
+  const rawOrders = Array.isArray(parsed)
+    ? parsed
+    : parsed &&
+        typeof parsed === "object" &&
+        Array.isArray((parsed as { orders?: unknown }).orders)
+      ? (parsed as { orders: unknown[] }).orders
+      : [];
+
+  const results: ExtractedFundOrder[] = [];
+  for (const item of rawOrders) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const name = typeof record.name === "string" ? record.name.trim() : "";
+    const code = typeof record.code === "string" ? record.code.trim() : "";
+    const amount = Number(record.amount);
+    const time =
+      typeof record.time === "string" && record.time.trim()
+        ? record.time.trim()
+        : null;
+    const status =
+      typeof record.status === "string" && record.status.trim()
+        ? record.status.trim()
+        : "买入";
+    if (!name && !code) {
+      continue;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      continue;
+    }
+    results.push({ code, name, amount, time, status });
+  }
+
+  return results;
+}
+
+export type UnifiedExtractedOrders =
+  | { market: "stock"; orders: ExtractedTradeOrder[] }
+  | { market: "fund"; orders: ExtractedFundOrder[] };
+
+/**
+ * 统一识别股票/场外基金截图，自动判断截图类型并返回对应结构化记录。
+ */
+export async function extractOrdersFromScreenshotUnified(
+  imageDataUrl: string
+): Promise<UnifiedExtractedOrders> {
+  const settings = await getAiSettings();
+  if (!isAiConfigured(settings)) {
+    throw new StockInputError(
+      "请先在设置页配置支持图像识别的 AI 接口（地址、API Key、模型）"
+    );
+  }
+
+  const message = await chatCompletion(
+    settings,
+    [
+      {
+        role: "system",
+        content:
+          "你是证券交易截图识别器，截图可能是股票委托/成交列表，也可能是场外基金交易记录。只输出严格 JSON，不要输出解释、Markdown 或代码块。",
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text:
+              "请先判断截图类型：若包含成交价格、成交数量、股票代码/名称等，判为股票并输出 type=\"stock\"；若包含基金名称、申购金额、确认份额、交易关闭等，判为场外基金并输出 type=\"fund\"。\n" +
+              "股票：识别买入成交记录（已成交/成交明细；忽略撤单、未成交、卖出记录），提取每笔的股票名称、股票代码、成交价格、成交数量、成交时间。若截图只有代码没有名称，name 留空；若只有名称没有代码，code 留空。\n" +
+              "基金：识别所有基金买入记录（包含显示“交易关闭”等状态的记录，后续再过滤；忽略卖出、收益明细等其他记录），提取每笔的基金名称、基金代码（截图未显示则留空）、买入金额（元）、下单时间、状态。基金名称必须保留份额类别字母（如 A/C/QDII/FOF-LOF 等）。\n" +
+              "输出格式严格为 JSON：\n" +
+              "股票：{\"type\":\"stock\",\"orders\":[{\"code\":\"600519\",\"name\":\"贵州茅台\",\"price\":1500.50,\"quantity\":100,\"time\":\"2026-12-30 10:15:00\"}]}\n" +
+              "基金：{\"type\":\"fund\",\"orders\":[{\"name\":\"招商国证2000指数增强A\",\"code\":\"\",\"amount\":200.00,\"time\":\"2026-12-25 15:12:43\",\"status\":\"买入\"}]}\n" +
+              "价格、数量、金额为数字；时间尽量保留日期与时分秒，若只有时分秒则只输出 HH:mm:ss，若只有时间没有日期则留空。没有识别到记录时 orders 为空数组。",
+          },
+          {
+            type: "image_url",
+            image_url: { url: imageDataUrl },
+          },
+        ],
+      },
+    ],
+    undefined,
+    90000
+  );
+
+  const raw = typeof message.content === "string" ? message.content.trim() : "";
+  if (!raw) {
+    return { market: "stock", orders: [] };
+  }
+
+  let cleaned = raw
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) {
+    const objectStart = cleaned.indexOf("{");
+    const arrayStart = cleaned.indexOf("[");
+    const start =
+      objectStart >= 0 && (arrayStart < 0 || objectStart < arrayStart)
+        ? objectStart
+        : arrayStart;
+    const end =
+      start >= 0 && cleaned[start] === "{"
+        ? cleaned.lastIndexOf("}")
+        : cleaned.lastIndexOf("]");
+    if (start >= 0 && end > start) {
+      cleaned = cleaned.slice(start, end + 1);
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    throw new StockUpstreamError("AI 识别结果不是合法 JSON，请尝试更清晰的截图");
+  }
+
+  const record =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  const rawOrders = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(record.orders)
+      ? record.orders
+      : [];
+  const typeText = String(
+    record.type ?? record.market ?? record.assetType ?? ""
+  ).toLowerCase();
+  let market: "stock" | "fund" | null = /fund|基金/.test(typeText)
+    ? "fund"
+    : /stock|股票/.test(typeText)
+      ? "stock"
+      : null;
+
+  if (!market) {
+    const first = rawOrders.find(
+      (item) => item && typeof item === "object"
+    ) as Record<string, unknown> | undefined;
+    if (first) {
+      const amount = Number(first.amount);
+      const price = Number(first.price);
+      const quantity = Number(first.quantity);
+      const hasAmount = Number.isFinite(amount) && amount > 0;
+      const hasPriceQty =
+        Number.isFinite(price) &&
+        price > 0 &&
+        Number.isFinite(quantity) &&
+        quantity > 0;
+      market = hasAmount && !hasPriceQty ? "fund" : "stock";
+    } else {
+      market = "stock";
+    }
+  }
+
+  if (market === "fund") {
+    const results: ExtractedFundOrder[] = [];
+    for (const item of rawOrders) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const entry = item as Record<string, unknown>;
+      const name = typeof entry.name === "string" ? entry.name.trim() : "";
+      const code = typeof entry.code === "string" ? entry.code.trim() : "";
+      const amount = Number(entry.amount);
+      const time =
+        typeof entry.time === "string" && entry.time.trim()
+          ? entry.time.trim()
+          : null;
+      const status =
+        typeof entry.status === "string" && entry.status.trim()
+          ? entry.status.trim()
+          : "买入";
+      if (!name && !code) {
+        continue;
+      }
+      if (!Number.isFinite(amount) || amount <= 0) {
+        continue;
+      }
+      results.push({ code, name, amount, time, status });
+    }
+    return { market: "fund", orders: results };
+  }
+
+  const results: ExtractedTradeOrder[] = [];
+  for (const item of rawOrders) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const entry = item as Record<string, unknown>;
+    const code = typeof entry.code === "string" ? entry.code.trim() : "";
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    const price = Number(entry.price);
+    const quantity = Number(entry.quantity);
+    if (!Number.isFinite(price) || price <= 0) {
+      continue;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      continue;
+    }
+    if (!code && !name) {
+      continue;
+    }
+    const time =
+      typeof entry.time === "string" && entry.time.trim()
+        ? entry.time.trim()
+        : null;
+    results.push({ code, name, price, quantity, time });
+  }
+  return { market: "stock", orders: results };
 }
