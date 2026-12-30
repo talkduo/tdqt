@@ -234,6 +234,116 @@ function parseTencentBody(body: string): TencentBatchLine[] {
   return lines;
 }
 
+export async function fetchSinaQuotes(
+  codes: string[],
+  timeoutMs = 5000
+): Promise<Record<string, Quote | null>> {
+  const result: Record<string, Quote | null> = {};
+  const supported = codes.filter(
+    (code) => code.startsWith("SH") || code.startsWith("SZ")
+  );
+
+  if (supported.length === 0) {
+    return result;
+  }
+
+  const unique = [...new Set(supported)];
+
+  for (let offset = 0; offset < unique.length; offset += quoteBatchSize) {
+    const batch = unique.slice(offset, offset + quoteBatchSize);
+    const query = batch.map((code) => code.toLowerCase()).join(",");
+
+    try {
+      const response = await fetch(`https://hq.sinajs.cn/list=${query}`, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Referer: "https://finance.sina.com.cn/",
+          "User-Agent": "Mozilla/5.0",
+        },
+      });
+
+      if (!response.ok) {
+        continue;
+      }
+
+      const buffer = await response.arrayBuffer();
+      const body = new TextDecoder("gbk").decode(buffer);
+      const pattern = /var hq_str_([a-z0-9]+)="([^"]*)"/gi;
+      let match: RegExpExecArray | null;
+
+      while ((match = pattern.exec(body)) !== null) {
+        const code = match[1].toUpperCase();
+        const fields = match[2].split(",");
+
+        if (fields.length < 32) {
+          continue;
+        }
+
+        const name = fields[0]?.trim();
+        const open = toNumber(fields[1]);
+        const yesterday = toNumber(fields[2]);
+        const now = toNumber(fields[3]);
+        const high = toNumber(fields[4]);
+        const low = toNumber(fields[5]);
+
+        if (!name || now === null || now <= 0 || yesterday === null || yesterday <= 0) {
+          continue;
+        }
+
+        const bids: OrderBookLevel[] = [];
+        const asks: OrderBookLevel[] = [];
+
+        for (let level = 0; level < 5; level += 1) {
+          const bidVolume = toNumber(fields[10 + level * 2]);
+          const bidPrice = toNumber(fields[11 + level * 2]);
+          const askVolume = toNumber(fields[20 + level * 2]);
+          const askPrice = toNumber(fields[21 + level * 2]);
+
+          if (bidPrice !== null && bidPrice > 0) {
+            bids.push({ price: bidPrice, volume: bidVolume });
+          }
+
+          if (askPrice !== null && askPrice > 0) {
+            asks.push({ price: askPrice, volume: askVolume });
+          }
+        }
+
+        const date = fields[30]?.trim();
+        const time = fields[31]?.trim();
+        const timestamp = date
+          ? `${date.replace(/\//g, "-")}${time ? ` ${time}` : ""}`
+          : null;
+        const volume = toNumber(fields[8]);
+        const amount = toNumber(fields[9]);
+
+        result[code] = {
+          code,
+          name,
+          now,
+          high: high ?? now,
+          low: low ?? now,
+          percent: (now - yesterday) / yesterday,
+          yesterday,
+          source: "sina",
+          board: parseBoard(code, undefined),
+          currency: "CNY",
+          ...(open !== null ? { open } : {}),
+          change: now - yesterday,
+          ...(volume !== null ? { volume } : {}),
+          ...(amount !== null ? { amount } : {}),
+          ...(timestamp ? { timestamp } : {}),
+          bids,
+          asks,
+        };
+      }
+    } catch {
+      // 单批失败由调用方切换到下一个数据源
+    }
+  }
+
+  return result;
+}
+
 export async function fetchTencentQuotes(
   codes: string[],
   timeoutMs = 5000

@@ -417,6 +417,64 @@ function latestQuoteCacheTime(
   return latest;
 }
 
+type QuoteDataTime = {
+  sort: number;
+  label: string;
+};
+
+function parseQuoteDataTime(
+  timestamp?: string | null
+): QuoteDataTime | null {
+  if (!timestamp) {
+    return null;
+  }
+
+  const text = timestamp.trim().replace(/\//g, "-");
+  const match = text.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/
+  );
+
+  if (!match) {
+    return null;
+  }
+
+  const [, year, month, day, hour, minute, second] = match;
+  const dateText = `${year}-${month}-${day}`;
+
+  if (hour !== undefined && minute !== undefined) {
+    const timeText = `${hour}:${minute}:${second ?? "00"}`;
+    const sort = Date.parse(`${dateText}T${timeText}+08:00`);
+    return {
+      sort: Number.isFinite(sort) ? sort : Date.parse(`${dateText}T00:00:00+08:00`),
+      label: timeText,
+    };
+  }
+
+  const sort = Date.parse(`${dateText}T00:00:00+08:00`);
+
+  if (!Number.isFinite(sort)) {
+    return null;
+  }
+
+  return { sort, label: dateText };
+}
+
+function latestQuoteDataTime(
+  items: Array<{ quote?: { timestamp?: string | null } | null }>
+): QuoteDataTime | null {
+  let latest: QuoteDataTime | null = null;
+
+  for (const item of items) {
+    const parsed = parseQuoteDataTime(item.quote?.timestamp);
+
+    if (parsed && (!latest || parsed.sort > latest.sort)) {
+      latest = parsed;
+    }
+  }
+
+  return latest;
+}
+
 function getInitialSelected(): string {
   try {
     return window.localStorage.getItem("tdqt.selected") || "";
@@ -1550,6 +1608,12 @@ export default function App() {
     lastLiveAt !== null &&
     clockNow - lastLiveAt <= 10_000;
   const displayCacheTime = cacheUpdatedAt ?? lastLiveAt;
+  const dataTime = latestQuoteDataTime(items);
+  const timeLabel =
+    dataTime?.label ??
+    (displayCacheTime !== null
+      ? formatClock(new Date(displayCacheTime))
+      : "--:--:--");
   const forceOffline =
     !networkOnline || streamState === "reconnecting" || offlineStream;
   const statusClass = liveFresh
@@ -1557,18 +1621,15 @@ export default function App() {
     : displayCacheTime !== null || forceOffline
       ? "updated-at is-offline"
       : "updated-at";
-  const statusText =
-    liveFresh && lastLiveAt !== null
-      ? `实时行情 ${formatClock(new Date(lastLiveAt))}`
-      : displayCacheTime !== null
-        ? `离线缓存 ${formatClock(new Date(displayCacheTime))}`
-        : forceOffline
-          ? "离线缓存 --:--:--"
-          : "正在连接实时行情";
+  const statusText = liveFresh
+    ? `实时行情 ${timeLabel}`
+    : displayCacheTime !== null || forceOffline
+      ? `离线缓存 ${timeLabel}`
+      : "正在连接实时行情";
   const statusTitle = liveFresh
-    ? "实时行情正常"
-    : displayCacheTime !== null
-      ? "无法获取新数据，显示最新缓存行情"
+    ? `实时行情正常，数据时间 ${timeLabel}`
+    : displayCacheTime !== null || forceOffline
+      ? `无法获取新数据，显示最新缓存行情，数据时间 ${timeLabel}`
       : "尚未获取到实时行情";
 
   return (

@@ -1,6 +1,6 @@
 import { stocks } from "stock-api";
 import { fetchFundQuote, fetchFundQuotes, isFundWatchCode } from "./funds";
-import { fetchTencentQuotes } from "./tencentQuote";
+import { fetchSinaQuotes, fetchTencentQuotes } from "./tencentQuote";
 
 export type KlinePeriod = "day" | "week" | "month";
 export type KlineAdjust = "none" | "qfq" | "hfq";
@@ -122,6 +122,146 @@ export function normalizeStockCode(raw: string): string {
   );
 }
 
+type QuoteSourceName = "tencent" | "sina" | "eastmoney" | "auto";
+
+const quoteSourceOrder: QuoteSourceName[] = [
+  "tencent",
+  "sina",
+  "eastmoney",
+  "auto",
+];
+const quoteSourceCooldownMs = 30_000;
+const quoteSourceDownUntil = new Map<QuoteSourceName, number>();
+
+function quoteSourceReady(source: QuoteSourceName): boolean {
+  return Date.now() >= (quoteSourceDownUntil.get(source) ?? 0);
+}
+
+function markQuoteSourceDown(source: QuoteSourceName): void {
+  quoteSourceDownUntil.set(source, Date.now() + quoteSourceCooldownMs);
+}
+
+function convertProviderQuote(
+  stock: Quote | null | undefined,
+  code: string,
+  source: QuoteSourceName
+): Quote | null {
+  if (
+    !stock ||
+    !stock.name ||
+    stock.name === "---" ||
+    !Number.isFinite(stock.now) ||
+    stock.now <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    ...stock,
+    code,
+    name: stock.name,
+    now: stock.now,
+    low: Number.isFinite(stock.low) ? stock.low : stock.now,
+    high: Number.isFinite(stock.high) ? stock.high : stock.now,
+    percent: Number.isFinite(stock.percent) ? stock.percent : 0,
+    yesterday:
+      Number.isFinite(stock.yesterday) && stock.yesterday > 0
+        ? stock.yesterday
+        : stock.now,
+    source,
+  };
+}
+
+async function fetchStockQuotesByChain(
+  codes: string[]
+): Promise<Map<string, Quote>> {
+  const found = new Map<string, Quote>();
+  let missing = [...codes];
+
+  for (const source of quoteSourceOrder) {
+    if (missing.length === 0) {
+      break;
+    }
+
+    if (!quoteSourceReady(source)) {
+      continue;
+    }
+
+    let gotAny = false;
+
+    try {
+      if (source === "tencent") {
+        const batch = await fetchTencentQuotes(missing, 5000);
+
+        for (const code of missing) {
+          const stock = batch[code];
+
+          if (stock && isValidQuote(stock)) {
+            found.set(code, stock);
+            gotAny = true;
+          }
+        }
+      } else if (source === "sina") {
+        const batch = await fetchSinaQuotes(missing, 5000);
+
+        for (const code of missing) {
+          const stock = batch[code];
+
+          if (stock && isValidQuote(stock)) {
+            found.set(code, stock);
+            gotAny = true;
+          }
+        }
+      } else {
+        const provider =
+          source === "eastmoney" ? stocks.eastmoney : stocks.auto;
+        const list = await withTimeout(provider.getStocks(missing), 8000);
+
+        for (const entry of list) {
+          const rawCode = String(entry?.code ?? "").toUpperCase();
+          let code = rawCode;
+
+          try {
+            code = normalizeStockCode(rawCode);
+          } catch {
+            // 保留原始代码，按后缀匹配
+          }
+
+          if (!missing.includes(code)) {
+            const matched = missing.find(
+              (candidate) =>
+                candidate === code || candidate.endsWith(rawCode)
+            );
+
+            if (!matched) {
+              continue;
+            }
+
+            code = matched;
+          }
+
+          const quote = convertProviderQuote(entry, code, source);
+
+          if (quote) {
+            found.set(code, quote);
+            gotAny = true;
+          }
+        }
+      }
+    } catch {
+      // 当前数据源不可用，切换下一个
+    }
+
+    if (!gotAny) {
+      markQuoteSourceDown(source);
+    }
+
+    missing = codes.filter((code) => !found.has(code));
+  }
+
+  return found;
+}
+
 async function withTimeout<T>(promise: Promise<T>, ms = 15000): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
 
@@ -157,43 +297,14 @@ export async function fetchQuote(code: string): Promise<Quote> {
     return fetchFundQuote(code);
   }
 
-  let stock: Quote | undefined | null;
-
-  // 优先直连腾讯行情接口，可拿到完整盘口、成交与估值字段；失败再回退自动数据源
-  try {
-    const batch = await fetchTencentQuotes([code], 4000);
-    stock = batch[code] ?? undefined;
-  } catch {
-    stock = undefined;
-  }
+  const found = await fetchStockQuotesByChain([code]);
+  const stock = found.get(code);
 
   if (!stock || !isValidQuote(stock)) {
-    try {
-      stock = await withTimeout(stocks.auto.getStock(code), 10000);
-    } catch (error) {
-      if (error instanceof StockUpstreamError) {
-        throw error;
-      }
-
-      throw new StockUpstreamError("行情数据源暂时不可用，请稍后重试");
-    }
+    throw new StockUpstreamError("所有行情数据源均不可用，请稍后重试");
   }
 
-  if (!stock || !isValidQuote(stock)) {
-    throw new StockInputError("未找到该股票的行情数据，请检查代码是否正确");
-  }
-
-  return {
-    ...stock,
-    code: stock.code,
-    name: stock.name,
-    now: stock.now,
-    low: stock.low,
-    high: stock.high,
-    percent: stock.percent,
-    yesterday: stock.yesterday,
-    source: stock.source || "tencent",
-  };
+  return stock;
 }
 
 export type QuoteResult = {
@@ -227,43 +338,19 @@ export async function fetchQuotesFast(
 
   const fundCodes = codes.filter((code) => isFundWatchCode(code));
   const stockCodes = codes.filter((code) => !isFundWatchCode(code));
-  const found = new Map<string, Quote>();
-
-  if (stockCodes.length > 0) {
-    try {
-      const batch = await fetchTencentQuotes(stockCodes, 5000);
-
-      for (const [code, stock] of Object.entries(batch)) {
-        if (stock && isValidQuote(stock)) {
-          found.set(code, {
-            ...stock,
-            code: stock.code,
-            name: stock.name,
-            now: stock.now,
-            low: stock.low,
-            high: stock.high,
-            percent: stock.percent,
-            yesterday: stock.yesterday,
-            source: stock.source || "tencent",
-          });
-        }
-      }
-    } catch {
-      // 腾讯批量接口失败时回退到自动数据源逐个获取
-    }
-  }
-
-  const missing = stockCodes.filter((code) => !found.has(code));
-  const fallback = missing.length > 0 ? await fetchQuotes(missing) : {};
+  const found =
+    stockCodes.length > 0
+      ? await fetchStockQuotesByChain(stockCodes)
+      : new Map<string, Quote>();
   const result: Record<string, QuoteResult> = {};
 
   for (const code of stockCodes) {
-    const quote = found.get(code) ?? fallback[code]?.quote ?? null;
+    const quote = found.get(code) ?? null;
     result[code] = quote
       ? { quote, error: null }
       : {
           quote: null,
-          error: fallback[code]?.error ?? "未找到该股票的行情数据",
+          error: "所有行情数据源均不可用",
         };
   }
 
