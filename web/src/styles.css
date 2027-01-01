@@ -3784,15 +3784,15 @@ body.resizing {
   color: var(--up);
 }
 
-/* 市价与持仓成本对比：高于成本显示绿色，低于成本显示红色 */
+/* 市价与持仓成本对比：高于成本显示红色，低于成本显示绿色 */
 .trading-position-grid strong.market-above-cost,
 .trade-table td.market-above-cost {
-  color: var(--down);
+  color: var(--up);
 }
 
 .trading-position-grid strong.market-below-cost,
 .trade-table td.market-below-cost {
-  color: var(--up);
+  color: var(--down);
 }
 
 .trading-position-pnl .down,
